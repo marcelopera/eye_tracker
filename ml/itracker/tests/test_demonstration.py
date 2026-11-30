@@ -6,6 +6,7 @@ import av
 import numpy as np
 import pytest
 
+import demonstration
 from demonstration import CameraFrames, Samples, display_rotation, draw_frame, render_demonstration
 from test_video import make_video
 
@@ -58,6 +59,24 @@ def test_draw_marker_only_for_real_in_bounds_prediction_and_no_title_banner(tmp_
     np.testing.assert_array_equal(outside[428, 252], [0, 0, 0])
     # No Eye Tracker / demonstration banner above the three panels.
     assert np.all(valid[:8] == [27, 23, 19])
+
+
+def test_draw_frame_labels_iris_methods_and_median_from_the_report(tmp_path, monkeypatch):
+    _, _, _, report, rows = fixture(tmp_path)
+    report['demonstration_median_frames'] = 20
+    mediapipe = {'center_px': [12, 12], 'radius_px': 4}
+    sample = {**rows[0], 'iris': {
+        'left': {'mediapipe': mediapipe, 'refined': {'center_px': [12, 12], 'diameters_px': [8, 10], 'angle_degrees': 0}},
+        'right': {'mediapipe': mediapipe, 'refined': None},
+    }}
+    captions = []
+    monkeypatch.setattr(demonstration, 'text', lambda _, message, *args: captions.append(message))
+    image = np.zeros((24, 32, 3), np.uint8)
+    canvas = draw_frame(image, sample, image, report, 0)
+
+    assert np.any(np.all(canvas[64:244, 1004:1184] == demonstration.ACCENT, axis=-1))
+    assert np.any(np.all(canvas[64:244, 1198:1378] == (112, 190, 255), axis=-1))
+    assert {'Iris refinada', 'Iris: MediaPipe', 'Ponto: calibracao da sessao + mediana de ate 20 amostras'} <= set(captions)
 
 
 def test_interval_lookup_respects_media_duration_and_prefers_valid_samples(tmp_path):
@@ -130,12 +149,14 @@ def write_frames(path, values):
 
 def test_interpolation_uses_camera_timestamps_and_preserves_measured_rows(tmp_path):
     report, rows = interpolation_fixture(tmp_path)
+    rows[0]['iris'] = {'left': {'mediapipe': {'center_px': [8, 8], 'radius_px': 3}, 'refined': None}}
     original = json.dumps(rows)
     samples = Samples(report, rows)
     assert samples.at(20, interpolate=False) is None
     middle = samples.at(20)
     assert middle['demo_stimulus_px'] == [12, 9]  # (20 - 10) / (50 - 10) = 0.25
     assert middle['boxes']['face'] == [1, 1, 16, 16]
+    assert middle['iris'] is None
     assert middle['interpolation'] == {'from_frame_index': 0, 'to_frame_index': 1,
                                        'fraction': .25, 'gap_ms': 40}
     assert samples.at(0) is rows[0] and samples.at(40) is rows[1]

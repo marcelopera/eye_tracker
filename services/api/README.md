@@ -59,7 +59,7 @@ O formato recebido é o `sessao.json` original do protótipo com `face.mp4`, nã
 
 ## Processamento do olhar
 
-A API agora possui fila persistente local de execuções e consulta/exportação dos resultados. Veja [pipeline: instalação, configuração e rotas](../../docs/pipeline.md). O Compose inclui o runtime CPU e prepara os seis arquivos dos modelos automaticamente no serviço `models`, com hashes fixados e cache no volume `gaze_models`. A API aguarda a preparação e monta o volume somente para leitura. A capability `gaze_processing` indica a presença do runtime; modelos ausentes ou incompatíveis continuam sendo rejeitados na execução.
+A API agora possui fila persistente local de execuções e consulta/exportação dos resultados. Veja [pipeline: instalação, configuração e rotas](../../docs/pipeline.md). O Compose inclui o runtime CPU e prepara os modelos automaticamente no serviço `models`, com hashes fixados e cache no volume `gaze_models`. A API aguarda a preparação e monta o volume somente para leitura. A capability `gaze_processing` indica a presença do runtime; modelos ausentes ou incompatíveis continuam sendo rejeitados na execução.
 
 Para construir o estágio de testes, use a raiz como contexto: `docker build -f services/api/Dockerfile --target test -t eye-tracker-api-test .`.
 
@@ -70,5 +70,7 @@ A preparação automática de uma coleta instrumentada está disponível em `POS
 O protocolo atual é atribuído automaticamente aos novos experimentos e aos rascunhos antigos na publicação. A rota legada `PUT /api/experiments/{id}/protocol` está depreciada; o webapp não precisa chamá-la.
 
 `POST /api/sessions/{id}/demonstration` prepara a configuração automática, valida a instrumentação e cria uma execução `kind=demonstration` na fila persistente. O worker executa a inferência e depois renderiza o MP4 em CPU. `GET /api/runs/{id}` informa estado, progresso e `demonstration_available`. Uma execução só termina como `completed` após a publicação do arquivo completo; falhas permitem nova tentativa. Arquivos originais e o estímulo são conferidos por SHA-256. A migração do SQLite preserva o histórico existente como `kind=analysis`.
+
+O corpo é opcional e usa interpolação bilinear por padrão. Envie `{"method":"fsrcnn","region":"eyes"}` para selecionar o processamento dos recortes. Veja as [opções de super-resolução](../../docs/pipeline.md#super-resolução-dos-recortes).
 
 `GET /api/runs/{id}/demonstration` serve o MP4 para reprodução, com suporte a Range; `?download=true` oferece o download. O resultado inclui estímulo, ponto calibrado e filtrado, câmera/recortes associados e pipeline, sem faixa superior de título. Usa o tempo e a rotação do estímulo. Lacunas curtas são preenchidas por interpolação linear das imagens, recortes e olhar entre duas amostras válidas consecutivas da fase de estímulo, separadas por no máximo 100 ms. O vídeo identifica os quadros interpolados; falhas de detecção e lacunas longas permanecem explícitas. Previsões e métricas de avaliação originais não são modificadas. O erro de validação e as dimensões da tela vêm da sessão. O arquivo não inclui áudio.

@@ -72,7 +72,7 @@ class Samples:
                               fraction * np.asarray(right_boxes[name])).astype(int).tolist()
                  for name in left_boxes.keys() & right_boxes.keys()}
         return {**left, 'event_time_ns': event_ns, 'stimulus_time_ms': interval['media_time_ms'],
-                'demo_stimulus_px': point, 'boxes': boxes,
+                'demo_stimulus_px': point, 'boxes': boxes, 'iris': None,
                 'interpolation': {'from_frame_index': left['frame_index'],
                                   'to_frame_index': right['frame_index'],
                                   'fraction': fraction, 'gap_ms': gap_ns / 1e6}}
@@ -153,6 +153,21 @@ def paste_fit(canvas, image, x, y, width, height):
     return left, top, w, h
 
 
+def draw_iris(image, measurement, scale):
+    refined = measurement['refined']
+    if refined is not None:
+        ellipse = (tuple(value * scale for value in refined['center_px']),
+                   tuple(value * scale for value in refined['diameters_px']), refined['angle_degrees'])
+        cv2.ellipse(image, ellipse, ACCENT, 2, cv2.LINE_AA)
+        return 'Iris refinada', ACCENT
+
+    iris = measurement['mediapipe']
+    center = tuple(round(value * scale) for value in iris['center_px'])
+    color = (112, 190, 255)
+    cv2.circle(image, center, max(1, round(iris['radius_px'] * scale)), color, 2, cv2.LINE_AA)
+    return 'Iris: MediaPipe', color
+
+
 def draw_frame(stimulus, sample, camera, report, time_ms):
     canvas = np.full((HEIGHT, WIDTH, 3), (27, 23, 19), dtype=np.uint8)
     text(canvas, 'ESTIMULO + OLHAR ESTIMADO', 36, 90, .55, MUTED)
@@ -167,16 +182,24 @@ def draw_frame(stimulus, sample, camera, report, time_ms):
         cv2.circle(canvas, center, 11, (255, 255, 255), 3, cv2.LINE_AA)
         cv2.circle(canvas, center, 7, (100, 65, 255), -1, cv2.LINE_AA)
     text(canvas, f'Tempo do estimulo: {time_ms/1000:05.2f} s', 36, 910, .62)
-    text(canvas, 'Ponto: calibracao da sessao + mediana de 5 amostras', 36, 939, .45, MUTED)
+    window = report.get('demonstration_median_frames')
+    median = f'mediana de ate {window} amostras' if window else 'mediana movel'
+    text(canvas, f'Ponto: calibracao da sessao + {median}', 36, 939, .45, MUTED)
     text(canvas, 'CAMERA FRONTAL', 520, 90, .55, MUTED)
-    text(canvas, 'ENTRADAS DO iTRACKER', 810, 90, .55, MUTED)
+    text(canvas, 'RECORTES DA CAMERA', 810, 90, .55, MUTED)
     if sample and camera is not None:
         paste_fit(canvas, camera, 520, 108, 240, 320)
         boxes = sample.get('boxes') or {}
+        iris = sample.get('iris') or {}
         for i, (key, label) in enumerate((('face', 'Rosto'), ('left', 'Olho esquerdo'), ('right', 'Olho direito'))):
+            panel_x = 810 + 194*i
             if key in boxes:
-                paste_fit(canvas, crop(camera, boxes[key]), 810 + 194*i, 128, 180, 180)
-            text(canvas, label, 810 + 194*i, 337, .48, MUTED)
+                region = crop(camera, boxes[key])
+                left, top, w, h = paste_fit(canvas, region, panel_x, 128, 180, 180)
+                if measurement := iris.get(key):
+                    status, color = draw_iris(canvas[top:top+h, left:left+w], measurement, w / region.shape[1])
+                    text(canvas, status, panel_x, 357, .43, color)
+            text(canvas, label, panel_x, 337, .48, MUTED)
         interpolation = sample.get('interpolation')
         label = (f'Quadros: {sample["frame_index"]} -> {interpolation["to_frame_index"]}'
                  if interpolation else f'Quadro associado: {sample["frame_index"]}')
@@ -185,11 +208,13 @@ def draw_frame(stimulus, sample, camera, report, time_ms):
         text(canvas, 'Sem amostra associada neste intervalo', 520, 250, .65, MUTED)
     text(canvas, 'PIPELINE', 810, 394, .65, ACCENT, 2)
     rotation = report['config']['capture']['rotation_degrees']
+    method = report['config'].get('super_resolution', {}).get('method', 'bilinear')
+    method_label = {'bilinear': 'bilinear', 'bicubic': 'bicubica', 'fsrcnn': 'FSRCNN 2x', 'espcn': 'ESPCN 2x'}[method]
     steps = [
         ('01  Captura Android', 'Video frontal + eventos + timestamps'),
         ('02  Orientacao e sincronizacao', f'Rotacao {rotation} graus; PTS -> tempo do estimulo'),
         ('03  MediaPipe', 'Rosto, olhos e grid facial 25 x 25'),
-        ('04  iTracker congelado', 'Previsao bruta em cm + 128 features'),
+        ('04  iTracker congelado', f'Recortes: {method_label} | Previsao bruta + 128 features'),
         ('05  Calibracao da sessao', 'Dois SVRs -> pixels da tela -> estimulo'),
         ('06  Visualizacao', 'Mediana + interpolacao de lacunas curtas'),
     ]

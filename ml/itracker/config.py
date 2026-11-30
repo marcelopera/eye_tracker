@@ -98,6 +98,11 @@ class Criteria(Strict):
     max_invalid_fraction: float = Field(ge=0, le=1)
 
 
+class SuperResolution(Strict):
+    method: Literal["bilinear", "bicubic", "fsrcnn", "espcn"] = "bilinear"
+    region: Literal["eyes", "face", "all"] = "eyes"
+
+
 class ProcessingConfig(Strict):
     schema_version: Literal[1]
     capture: Capture
@@ -109,6 +114,7 @@ class ProcessingConfig(Strict):
     criteria: Criteria | None = None
     export_features: bool = False
     preview_frames: int = Field(default=3, ge=0, le=20)
+    super_resolution: SuperResolution = Field(default_factory=SuperResolution)
 
     @model_validator(mode="after")
     def targets_do_not_overlap(self):

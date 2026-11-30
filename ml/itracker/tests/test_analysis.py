@@ -1,10 +1,12 @@
+import cv2
 import numpy as np
 import pytest
 from pydantic import ValidationError
 
 from analysis import Timeline, calibrate, evaluate, screen_point, stimulus_point
-from config import ProcessingConfig
-from preprocess import crop, face_grid, DetectionFailure
+from config import ProcessingConfig, SuperResolution
+from model_assets import SUPER_RESOLUTION_MODELS
+from preprocess import CropResizer, crop, face_grid, DetectionFailure
 
 
 def config(**values):
@@ -70,28 +72,72 @@ def test_grid_matlab_rounding_row_order_and_repeated_edges():
         config(targets=[{"phase": "validation", "start_ns": 1, "end_ns": 1, "x_px": 0, "y_px": 0}])
 
 
-def test_preprocessing_keeps_bgr_scale_nchw_and_anatomical_eye_order():
+def test_preprocessing_keeps_bgr_scale_nchw_and_anatomical_eye_order(tmp_path):
     from types import SimpleNamespace
     from preprocess import Preprocessor
+    from iris import IrisDetector
     points = [SimpleNamespace(x=.1, y=.1) for _ in range(468)]
     points[1] = SimpleNamespace(x=.9, y=.9)
     for indices, center in (([362,385,387,263,373,380], .75), ([33,160,158,133,153,144], .25)):
         for i,index in enumerate(indices):
             points[index] = SimpleNamespace(x=center + (i%2)*.1, y=.4 + (i%3)*.02)
     processor = Preprocessor.__new__(Preprocessor)
+    processor.resizer = CropResizer(tmp_path, SuperResolution())
+    processor.iris_detector = IrisDetector()
     processor.mp = SimpleNamespace(Image=lambda **kwargs: kwargs, ImageFormat=SimpleNamespace(SRGB=1))
     processor.detector = SimpleNamespace(detect=lambda _: SimpleNamespace(face_landmarks=[points]))
     processor.means = {name: np.full((224,224,3), [1,2,3], dtype=np.float32) for name in ('face','left','right')}
     image = np.full((100,100,3), [11,22,33], dtype=np.uint8)
-    inputs, boxes, _ = processor.prepare(image)
+    inputs, boxes, _, iris = processor.prepare(image)
     for name in ('face','left','right'):
         assert inputs[name].dtype == np.float32 and inputs[name].shape == (1,3,224,224)
         np.testing.assert_array_equal(inputs[name][0,:,0,0], [10,20,30])
     assert boxes['left'][0] > boxes['right'][0]
     assert inputs['grid'].shape == (1,625)
+    assert iris == {'left': None, 'right': None}
     processor.detector = SimpleNamespace(detect=lambda _: SimpleNamespace(face_landmarks=[points,points]))
     with pytest.raises(DetectionFailure, match='multiple_faces'):
         processor.prepare(image)
+
+
+@pytest.mark.parametrize('method', ['fsrcnn', 'espcn'])
+@pytest.mark.parametrize('region, selected', [('eyes', {'left', 'right'}), ('face', {'face'}), ('all', {'face', 'left', 'right'})])
+def test_super_resolution_uses_native_crops_in_selected_regions(tmp_path, monkeypatch, method, region, selected):
+    from types import SimpleNamespace
+    import preprocess
+
+    calls = []
+    source = np.arange(9 * 7 * 3, dtype=np.uint8).reshape(9, 7, 3)
+    upscaled = np.full((18, 14, 3), [19, 81, 223], dtype=np.uint8)
+
+    def upsample(image):
+        np.testing.assert_array_equal(image, source)
+        calls.append('upsample')
+        return upscaled
+
+    network = SimpleNamespace(readModel=lambda path: calls.append(path), setModel=lambda *args: calls.append(args), upsample=upsample)
+    monkeypatch.setattr(cv2.dnn_superres, 'DnnSuperResImpl_create', lambda: network)
+    monkeypatch.setattr(preprocess, 'verify', lambda directory, names: calls.append((directory, names)))
+    resizer = CropResizer(tmp_path, SuperResolution(method=method, region=region))
+    weights = SUPER_RESOLUTION_MODELS[method]
+    assert calls == [(tmp_path, (weights,)), str(tmp_path / weights), (method, 2)]
+
+    for name in ('left', 'right', 'face'):
+        expected = cv2.resize(upscaled if name in selected else source, (224, 224), interpolation=cv2.INTER_LINEAR)
+        np.testing.assert_array_equal(resizer.resize(name, source), expected)
+    large = np.zeros((224, 224, 3), dtype=np.uint8)
+    np.testing.assert_array_equal(resizer.resize(next(iter(selected)), large), large)
+    assert calls[3:] == ['upsample'] * len(selected)
+
+
+def test_bicubic_control_and_incompatible_weights(tmp_path):
+    source = np.arange(9 * 7 * 3, dtype=np.uint8).reshape(9, 7, 3)
+    resizer = CropResizer(tmp_path, SuperResolution(method='bicubic'))
+    np.testing.assert_array_equal(resizer.resize('right', source), cv2.resize(source, (224, 224), interpolation=cv2.INTER_CUBIC))
+    np.testing.assert_array_equal(resizer.resize('face', source), cv2.resize(source, (224, 224), interpolation=cv2.INTER_LINEAR))
+    (tmp_path / SUPER_RESOLUTION_MODELS['fsrcnn']).write_bytes(b'invalid weights')
+    with pytest.raises(ValueError, match='download-super-resolution'):
+        CropResizer(tmp_path, SuperResolution(method='fsrcnn'))
 
 
 def test_demo_cursor_suppresses_spikes_and_resets_at_missing_frames():
@@ -102,3 +148,16 @@ def test_demo_cursor_suppresses_spikes_and_resets_at_missing_frames():
     assert rows[2]['demo_stimulus_px']==[11,20]
     assert rows[4]['demo_stimulus_px'] is None
     assert rows[5]['demo_stimulus_px']==[100,200]
+
+
+def test_demo_cursor_keeps_only_the_last_twenty_frames():
+    from analysis import smooth_demonstration
+
+    rows = [{'phase': 'stimulus', 'calibrated_stimulus_px': [i, 2*i]} for i in range(21)]
+    rows.append({'phase': 'validation', 'calibrated_stimulus_px': [21, 42]})
+    rows.append({'phase': 'stimulus', 'calibrated_stimulus_px': [22, 44]})
+    smooth_demonstration(rows)
+    assert rows[19]['demo_stimulus_px'] == [9.5, 19]
+    assert rows[20]['demo_stimulus_px'] == [10.5, 21]
+    assert rows[21]['demo_stimulus_px'] is None
+    assert rows[22]['demo_stimulus_px'] == [22, 44]

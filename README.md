@@ -16,7 +16,7 @@ cd eye_tracker
 docker compose up --build -d --wait
 ```
 
-Node, Python, uv, FFmpeg e as bibliotecas de processamento são fornecidos pelas imagens. Os lockfiles já estão no repositório. Na primeira inicialização, o serviço `models` baixa os seis arquivos do iTracker/MediaPipe (cerca de 38 MB), confere seus SHA-256 e os guarda no volume `gaze_models`. É necessário acesso à internet para os builds e esse primeiro download. A API só inicia após a preparação dos modelos; o webapp aguarda a API ficar saudável.
+Node, Python, uv, FFmpeg e as bibliotecas de processamento são fornecidos pelas imagens. Os lockfiles já estão no repositório. Na primeira inicialização, o serviço `models` baixa os arquivos do iTracker, MediaPipe, FSRCNN e ESPCN (cerca de 38 MB), confere seus SHA-256 e os guarda no volume `gaze_models`. É necessário acesso à internet para os builds e esse primeiro download. A API só inicia após a preparação dos modelos; o webapp aguarda a API ficar saudável.
 
 Nas próximas inicializações, os arquivos válidos são reutilizados sem novo download. Se um modelo estiver ausente ou corrompido, apenas esse arquivo será baixado novamente. Os pesos permanecem fora do Git e das imagens. A licença dos modelos está descrita no [README do processamento](ml/itracker/README.md).
 

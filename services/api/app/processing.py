@@ -13,7 +13,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.experiments import connect
 
@@ -48,6 +48,12 @@ class RunInput(BaseModel):
 class PreparationInput(BaseModel):
     settings: dict = Field(default_factory=dict)
     mode: Literal["measured", "demo"] = "measured"
+
+
+class DemonstrationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    method: Literal["bilinear", "bicubic", "fsrcnn", "espcn"] = "bilinear"
+    region: Literal["eyes", "face", "all"] = "eyes"
 
 
 @router.post("/sessions/{session_id}/analysis-config")
@@ -123,12 +129,15 @@ def start_run(session_id: str, data: RunInput):
 
 
 @router.post("/sessions/{session_id}/demonstration", response_model=RunView, status_code=202)
-def start_demonstration(session_id: str):
+def start_demonstration(session_id: str, data: DemonstrationInput | None = None):
     prepared = collection_config(session_id, PreparationInput(mode="demo"))
     if prepared["issues"]:
         raise HTTPException(422, "Esta coleta não tem os dados necessários para gerar a demonstração. "
                             "Faça uma nova coleta completa com o aplicativo atualizado.")
-    return enqueue_run(session_id, prepared["config"], kind="demonstration")
+    config = prepared["config"]
+    if data is not None:
+        config = {**config, "super_resolution": data.model_dump()}
+    return enqueue_run(session_id, config, kind="demonstration")
 
 
 def enqueue_run(session_id, config, *, kind="analysis"):
@@ -217,6 +226,7 @@ def overlay_samples(path):
             if stamp is not None and (stamp not in index or (not index[stamp]["valid"] and row["valid"])):
                 row.pop("features", None)
                 row.pop("boxes", None)
+                row.pop("iris", None)
                 index[stamp] = row
     return index
 

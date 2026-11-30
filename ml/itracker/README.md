@@ -8,7 +8,7 @@ O modelo e as médias pertencem aos autores do GazeCapture, cuja [licença](http
 
 ## Preparação automática com Docker Compose
 
-Na raiz, basta executar `docker compose up --build -d --wait`. O serviço `models` prepara os pesos, a definição da rede, as três médias e o Face Landmarker no volume `gaze_models`. Verifica os seis SHA-256 antes de liberar a API, que recebe esse volume somente para leitura. Arquivos válidos são reutilizados sem acesso à rede; ausentes ou alterados são baixados novamente. Downloads são publicados atomicamente e falhas de conexão têm até três tentativas. Não é necessário instalar Python no host nem preencher a pasta local `modelos/itracker`.
+Na raiz, basta executar `docker compose up --build -d --wait`. O serviço `models` prepara os pesos, a definição da rede, as três médias, o Face Landmarker e os pesos opcionais de super-resolução no volume `gaze_models`. Verifica o SHA-256 de cada arquivo antes de liberar a API, que recebe esse volume somente para leitura. Arquivos válidos são reutilizados sem acesso à rede; ausentes ou alterados são baixados novamente. Downloads são publicados atomicamente e falhas de conexão têm até três tentativas. Não é necessário instalar Python no host nem preencher a pasta local `modelos/itracker`.
 
 O manifesto e a preparação estão em [model_assets.py](model_assets.py). Para uso fora do Compose, `python model_assets.py --models DIRETORIO` prepara todos os arquivos usando apenas a biblioteca padrão do Python 3.12. Os comandos legados `itracker.py download` (rede e médias) e `download-detector` continuam disponíveis e usam o mesmo manifesto e verificador.
 
@@ -23,6 +23,8 @@ uv run --frozen python itracker.py download --models ../../modelos/itracker
 uv run --frozen python itracker.py download-detector --models ../../modelos/itracker
 uv run --frozen python itracker.py smoke --models ../../modelos/itracker
 ```
+
+Para usar FSRCNN ou ESPCN em `process`, baixe os pesos com `uv run --frozen python itracker.py download-super-resolution --models ../../modelos/itracker`. Veja as [opções de super-resolução](../../docs/pipeline.md#super-resolução-dos-recortes).
 
 `smoke` usa apenas zeros e verifica a execução, não a precisão nem o pré-processamento. Para inferência experimental, `infer --models ../../modelos/itracker --input entrada.npz` recebe quatro arrays float32 finitos: `face`, `left` e `right` com forma `(1,3,224,224)`, e `grid` com forma `(1,625)`. Devem já estar no formato e escala esperados pelo Caffe; não há conversão nem subtração de médias neste comando. A saída JSON inclui `prediction_cm` da camada `fc3`, 128 `features` de `relufc2`, revisão e hash dos pesos. O comando `process` aplica o pré-processamento descrito na documentação; os recortes adaptados precisam de avaliação no aparelho.
 

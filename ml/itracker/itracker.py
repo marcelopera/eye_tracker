@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from video import camera_frames
-from model_assets import FILES, REVISION, digest, download, verify
+from model_assets import FILES, REVISION, SUPER_RESOLUTION_MODELS, digest, download, verify
 INPUTS = {"face": (1, 3, 224, 224), "left": (1, 3, 224, 224), "right": (1, 3, 224, 224), "grid": (1, 625)}
 BLOBS = {"face": "image_face", "left": "image_left", "right": "image_right", "grid": "facegrid"}
 
@@ -80,6 +80,8 @@ def main():
     prepare.add_argument("--demo", action="store_true", help="Parâmetros aproximados para demonstração")
     detector = sub.add_parser("download-detector")
     detector.add_argument("--models", type=Path, required=True)
+    super_resolution = sub.add_parser("download-super-resolution", help="Baixa os pesos do FSRCNN e ESPCN 2×")
+    super_resolution.add_argument("--models", type=Path, required=True)
     process = sub.add_parser("process")
     process.add_argument("--models", type=Path, required=True)
     process.add_argument("--video", type=Path, required=True)
@@ -102,6 +104,9 @@ def main():
             return
         if args.command == "download-detector":
             download(args.models, ["face_landmarker.task"])
+            return
+        if args.command == "download-super-resolution":
+            download(args.models, SUPER_RESOLUTION_MODELS.values())
             return
         if args.command == "process":
             from pipeline import process_session

@@ -24,11 +24,11 @@ def assets(monkeypatch):
     return payloads, calls
 
 
-def test_empty_directory_downloads_all_six_assets_and_cached_restart_is_offline(tmp_path, monkeypatch, assets):
+def test_empty_directory_downloads_all_assets_and_cached_restart_is_offline(tmp_path, monkeypatch, assets):
     payloads, calls = assets
     directory = tmp_path / 'models'
     model_assets.download(directory, model_assets.ASSETS)
-    assert set(calls) == set(payloads) and len(calls) == 6
+    assert set(calls) == set(payloads) and len(calls) == 8
     assert {p.name for p in directory.iterdir()} == set(payloads)
     model_assets.verify(directory, model_assets.ASSETS)
     before = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in directory.iterdir()}
@@ -96,7 +96,7 @@ def test_bootstrap_entrypoint_checks_network_and_detector_assets(tmp_path, monke
     _, calls = assets
     monkeypatch.setattr(sys, 'argv', ['model_assets.py', '--models', str(tmp_path)])
     model_assets.main()
-    assert len(calls) == 6 and 'face_landmarker.task' in calls
+    assert set(calls) == {*model_assets.FILES, 'face_landmarker.task', 'FSRCNN_x2.pb', 'ESPCN_x2.pb'}
     assert 'Todos os modelos estão prontos' in capsys.readouterr().out
 
 

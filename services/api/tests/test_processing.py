@@ -128,9 +128,11 @@ def test_preparation_validation_failure_and_media_interval_are_explicit(tmp_path
     result.mkdir(parents=True)
     (result/'summary.json').write_text(json.dumps({'config':{'synchronization':{'presented_frames':[
         {'media_time_ms':100,'duration_ms':400,'media_duration_ms':100}]}}}))
-    (result/'samples.jsonl').write_text(json.dumps({'stimulus_time_ms':100,'valid':True})+'\n')
+    (result/'samples.jsonl').write_text(json.dumps({'stimulus_time_ms':100,'valid':True,'iris':{'left':None}})+'\n')
     with connect() as db: db.execute("UPDATE processing_runs SET status='completed' WHERE id=?",(first['id'],))
-    assert client.get(f"/api/runs/{first['id']}/at?time_ms=150").json()['sample'] is not None
+    sample = client.get(f"/api/runs/{first['id']}/at?time_ms=150").json()['sample']
+    assert sample['valid'] and 'iris' not in sample
+    assert client.get(f"/api/runs/{first['id']}/samples").json()['items'][0]['iris'] == {'left':None}
     assert client.get(f"/api/runs/{first['id']}/at?time_ms=300").json()['sample'] is None
 
 
@@ -156,13 +158,16 @@ def run_queued(run_id):
     processing.execute(row)
 
 
-def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_path, monkeypatch):
+@pytest.mark.parametrize('crop_settings', [None, {'method': 'espcn', 'region': 'all'}])
+def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_path, monkeypatch, crop_settings):
     from types import SimpleNamespace
     demo_setup(tmp_path, monkeypatch)
     calls = []
     def processor(command, **kwargs):
         calls.append(command)
         if 'process' in command:
+            config = Path(command[command.index('--config') + 1])
+            assert json.loads(config.read_text()).get('super_resolution') == crop_settings
             results = Path(command[command.index('--output') + 1])
             results.mkdir()
             (results / 'summary.json').write_text('{}')
@@ -172,7 +177,9 @@ def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_pat
             Path(command[command.index('--output') + 1]).write_bytes(b'complete-mp4')
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(processing.subprocess, 'run', processor)
-    first = client.post('/api/sessions/session/demonstration')
+    endpoint = '/api/sessions/session/demonstration'
+    assert client.post(endpoint, json={'method': 'unknown'}).status_code == 422
+    first = client.post(endpoint, json=crop_settings) if crop_settings else client.post(endpoint)
     assert first.status_code == 202
     run = first.json()
     assert run['kind'] == 'demonstration' and not run['demonstration_available']

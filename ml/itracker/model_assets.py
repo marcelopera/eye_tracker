@@ -21,6 +21,18 @@ LANDMARKER_SHA256 = "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0
 LANDMARKER_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
 ASSETS = {name: (f"{BASE}/{remote}", sha256) for name, (remote, sha256) in FILES.items()}
 ASSETS["face_landmarker.task"] = (LANDMARKER_URL, LANDMARKER_SHA256)
+SUPER_RESOLUTION_SCALE = 2
+SUPER_RESOLUTION_MODELS = {"fsrcnn": "FSRCNN_x2.pb", "espcn": "ESPCN_x2.pb"}
+ASSETS.update({
+    "FSRCNN_x2.pb": (
+        "https://raw.githubusercontent.com/Saafke/FSRCNN_Tensorflow/6a4812c4ef1c4f5947d79beafa32a05a6eb4a94d/models/FSRCNN_x2.pb",
+        "366b33f0084c7b3f2bf6724f0a2c77bca94fcec9d7b6d72389d330073b380d5c",
+    ),
+    "ESPCN_x2.pb": (
+        "https://raw.githubusercontent.com/fannymonori/TF-ESPCN/5c628eca82028161a53e1265cc3a5b571ab8625f/export/ESPCN_x2.pb",
+        "59f77351e1d7c0057bf6fe088b4a8a07e42c468c8c8aebb674a6b4ea1823221d",
+    ),
+})
 
 
 def digest(path):
@@ -32,7 +44,8 @@ def verify(directory, names=FILES):
     for name in names:
         path = directory / name
         if not path.is_file() or digest(path) != ASSETS[name][1]:
-            raise ValueError(f"Arquivo ausente ou SHA-256 incompatível: {path}; execute download")
+            command = "download-super-resolution" if name in SUPER_RESOLUTION_MODELS.values() else "download"
+            raise ValueError(f"Arquivo ausente ou SHA-256 incompatível: {path}; execute {command}")
 
 
 def fetch(directory, name):

@@ -17,7 +17,7 @@ uv run --directory ml/itracker --frozen --group dev python -m pytest
 docker compose up --build -d
 ```
 
-Os modelos são baixados explicitamente após conferir as licenças dos autores; não estão no Git nem na imagem. O Compose monta `modelos/itracker` somente para leitura. A imagem da API contém um ambiente Python separado em `/opt/pipeline`, com dependências fixadas, um worker local e subprocessos limitados a uma execução simultânea. O volume de dados contém SQLite, originais e diretórios separados por execução. Use **um processo da API por volume de dados**. Execuções que estavam na fila sobrevivem a reinícios; uma execução interrompida é marcada como falha, mantendo o histórico e permitindo nova tentativa. O processamento tem limite de duas horas, 100000 quadros e 16 megapixels por quadro.
+Os comandos `download` preparam os modelos para a CLI. No Compose, o serviço `models` prepara o volume `gaze_models`, montado pela API somente para leitura. A imagem da API contém um ambiente Python separado em `/opt/pipeline`, com dependências fixadas, um worker local e subprocessos limitados a uma execução simultânea. O volume de dados contém SQLite, originais e diretórios separados por execução. Use **um processo da API por volume de dados**. Execuções que estavam na fila sobrevivem a reinícios; uma execução interrompida é marcada como falha, mantendo o histórico e permitindo nova tentativa. O processamento tem limite de duas horas, 100000 quadros e 16 megapixels por quadro.
 
 A API aceita `POST /api/sessions/{id}/runs` com `{"config": ...}`, devolvendo 202 e um identificador. `GET /api/sessions/{id}/runs`, `/api/runs/{id}`, `/summary`, `/samples?offset=0&limit=100`, `/at?time_ms=...`, `/export/csv`, `/export/jsonl` e `/previews/{frame_index}` permitem acompanhar e inspecionar. Recebimento, execução concluída e validade científica são condições diferentes. Uma segunda execução simultânea da mesma sessão retorna 409. Configuração inválida ou modelo ausente produz falha explícita; nunca sucesso com pontos fabricados.
 
@@ -70,9 +70,29 @@ A validação só mede erro: média, mediana, P95 em pixels, média em cm quando
 
 ## Pré-processamento e inspeção
 
-O detector é Face Landmarker float16 v1, com SHA-256 fixado. Rejeita ausência de rosto e múltiplos rostos. Usa quadrado do conjunto de landmarks com fator 1,1 para rosto e fator 1,8 ao redor dos landmarks de cada olho; o lado é anatômico após desfazer o espelhamento. Recortes que alcançam as bordas repetem o pixel de borda. Redimensiona para 224×224 bilinear, subtrai a média oficial em BGR 0–255 e gera NCHW float32. O grid segue o arredondamento MATLAB e achatamento por linhas da [referência oficial](https://github.com/CSAILVision/GazeCapture/blob/e4af90da3c4c9068fbce433fa648d1f9bc7a394b/code/faceGridFromFaceRect.m).
+O detector é Face Landmarker float16 v1, com SHA-256 fixado. Rejeita ausência de rosto e múltiplos rostos. Usa quadrado do conjunto de landmarks com fator 1,1 para rosto e fator 1,8 ao redor dos landmarks de cada olho; o lado é anatômico após desfazer o espelhamento. Recortes que alcançam as bordas repetem o pixel de borda. O tamanho de entrada do iTracker é 224×224, com interpolação bilinear por padrão. O pipeline subtrai a média oficial em BGR 0–255 e gera NCHW float32. O grid segue o arredondamento MATLAB e achatamento por linhas da [referência oficial](https://github.com/CSAILVision/GazeCapture/blob/e4af90da3c4c9068fbce433fa648d1f9bc7a394b/code/faceGridFromFaceRect.m).
+
+### Super-resolução dos recortes
+
+Na demonstração web, escolha o método para os recortes e a região antes de gerar o MP4. Para `itracker.py process` ou `POST /api/sessions/{id}/runs`, adicione `super_resolution` ao objeto de configuração. O mesmo campo é aceito em `settings` ao preparar uma análise medida.
+
+```json
+{"super_resolution": {"method": "fsrcnn", "region": "eyes"}}
+```
+
+`method` aceita `bilinear` (padrão), `bicubic`, `fsrcnn` e `espcn`. `region` aceita `eyes` (padrão, os dois olhos), `face` e `all`. A bicúbica redimensiona diretamente para 224×224. FSRCNN e ESPCN ampliam o recorte em 2× antes do ajuste bilinear para 224×224. A etapa opcional opera sobre recortes selecionados com lado menor que 224 pixels. Os demais usam a interpolação bilinear. O MediaPipe e o grid facial usam as coordenadas do quadro de origem.
+
+O serviço `models` do Compose baixa e verifica ambos os pesos no volume `gaze_models`. Para a CLI, execute `uv run --directory ml/itracker --frozen python itracker.py download-super-resolution --models ../../modelos/itracker` na raiz. Os checkpoints vêm dos [repositórios FSRCNN](https://github.com/Saafke/FSRCNN_Tensorflow/tree/6a4812c4ef1c4f5947d79beafa32a05a6eb4a94d) e [ESPCN](https://github.com/fannymonori/TF-ESPCN/tree/5c628eca82028161a53e1265cc3a5b571ab8625f), com licença Apache 2.0 e hashes fixados.
+
+`summary.json` registra método, região, escala e hash dos pesos selecionados. As prévias da análise mostram os recortes preparados para inferência. O MP4 exibe os recortes da câmera e identifica o método usado para estimar o olhar. Para comparar métodos, processe a mesma coleta com os mesmos alvos e compare o erro de validação, a cobertura e o tempo de processamento.
 
 As três médias `.mat` foram comparadas numericamente com os `binaryproto` oficiais nesta implementação: diferença máxima zero, sem inversão de canais. A configuração Caffe não contém normalização por 255. Isso não torna os recortes MediaPipe equivalentes às detecções Apple de treinamento. Recortes válidos são disponibilizados como imagens locais para inspeção pelo pesquisador, com índice e fase do quadro; quando possível, a seleção cobre calibração, estímulo e validação. Não publique imagens ou vídeos identificáveis no GitHub.
+
+### Detecção da íris
+
+A análise da íris usa os recortes originais dos olhos. A busca parte do centro e do raio estimados pelo MediaPipe e usa um gaussiano 3×3, CLAHE e Canny. O ajuste de elipse usa bordas próximas à íris, dentro da abertura do olho e com gradiente compatível com o contorno externo. Quando não há suporte suficiente para a elipse, permanece disponível a estimativa inicial do MediaPipe. Essa etapa produz medições para visualização e exportação. O iTracker recebe os recortes em BGR configurados para inferência.
+
+Em `samples.jsonl`, `iris.left` e `iris.right` incluem `mediapipe` e, quando aceito, `refined`. As coordenadas são em pixels do recorte original de cada olho em `boxes`. `summary.json` conta por olho os quadros com refinamento, os que só têm MediaPipe e os indisponíveis. O MP4 desenha a elipse refinada ou o círculo estimado pelo MediaPipe sobre o quadro correspondente. O ponto de olhar exibido usa uma mediana móvel de até 20 quadros, com reinício após estimativas ausentes ou mudança de fase. A janela utilizada fica em `demonstration_median_frames`.
 
 ## Saídas e verificação
 
