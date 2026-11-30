@@ -18,7 +18,7 @@ export default function Experiments() {
   const [progress, setProgress] = useState<number | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const xhr = useRef<XMLHttpRequest | null>(null);
-  const key = useRef(crypto.randomUUID());
+  const key = useRef("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -34,7 +34,8 @@ export default function Experiments() {
   useEffect(() => () => { xhr.current?.abort(); }, []);
   function open(item: Experiment | null) {
     setSelected(item); setName(item?.name ?? ''); setDescription(item?.description ?? ''); setFile(null);
-    key.current = crypto.randomUUID(); setError(''); setEditing(true);
+    key.current = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+      byte.toString(16).padStart(2, "0")).join(""); setError(''); setEditing(true);
   }
   async function save(event: FormEvent) {
     event.preventDefault(); if (busy) return; setBusy(true); setError('');

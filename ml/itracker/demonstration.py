@@ -12,11 +12,11 @@ import av
 import cv2
 import numpy as np
 
+from analysis import MAX_INTERPOLATION_GAP_MS
 from preprocess import crop
 from video import camera_frames
 
 WIDTH, HEIGHT = 1440, 896
-MAX_INTERPOLATION_GAP_MS = 100
 FOREGROUND, MUTED, ACCENT = (236, 232, 224), (168, 157, 142), (168, 225, 88)
 
 
@@ -72,7 +72,7 @@ class Samples:
                               fraction * np.asarray(right_boxes[name])).astype(int).tolist()
                  for name in left_boxes.keys() & right_boxes.keys()}
         return {**left, 'event_time_ns': event_ns, 'stimulus_time_ms': interval['media_time_ms'],
-                'demo_stimulus_px': point, 'boxes': boxes, 'iris': None,
+                'demo_stimulus_px': point, 'boxes': boxes,
                 'interpolation': {'from_frame_index': left['frame_index'],
                                   'to_frame_index': right['frame_index'],
                                   'fraction': fraction, 'gap_ms': gap_ns / 1e6}}
@@ -153,21 +153,6 @@ def paste_fit(canvas, image, x, y, width, height):
     return left, top, w, h
 
 
-def draw_iris(image, measurement, scale):
-    refined = measurement['refined']
-    if refined is not None:
-        ellipse = (tuple(value * scale for value in refined['center_px']),
-                   tuple(value * scale for value in refined['diameters_px']), refined['angle_degrees'])
-        cv2.ellipse(image, ellipse, ACCENT, 2, cv2.LINE_AA)
-        return 'Iris refinada', ACCENT
-
-    iris = measurement['mediapipe']
-    center = tuple(round(value * scale) for value in iris['center_px'])
-    color = (112, 190, 255)
-    cv2.circle(image, center, max(1, round(iris['radius_px'] * scale)), color, 2, cv2.LINE_AA)
-    return 'Iris: MediaPipe', color
-
-
 def draw_frame(stimulus, sample, camera, report, time_ms):
     canvas = np.full((HEIGHT, WIDTH, 3), (27, 23, 19), dtype=np.uint8)
     text(canvas, 'ESTIMULO + OLHAR ESTIMADO', 36, 90, .55, MUTED)
@@ -190,15 +175,11 @@ def draw_frame(stimulus, sample, camera, report, time_ms):
     if sample and camera is not None:
         paste_fit(canvas, camera, 520, 108, 240, 320)
         boxes = sample.get('boxes') or {}
-        iris = sample.get('iris') or {}
         for i, (key, label) in enumerate((('face', 'Rosto'), ('left', 'Olho esquerdo'), ('right', 'Olho direito'))):
             panel_x = 810 + 194*i
             if key in boxes:
                 region = crop(camera, boxes[key])
-                left, top, w, h = paste_fit(canvas, region, panel_x, 128, 180, 180)
-                if measurement := iris.get(key):
-                    status, color = draw_iris(canvas[top:top+h, left:left+w], measurement, w / region.shape[1])
-                    text(canvas, status, panel_x, 357, .43, color)
+                paste_fit(canvas, region, panel_x, 128, 180, 180)
             text(canvas, label, panel_x, 337, .48, MUTED)
         interpolation = sample.get('interpolation')
         label = (f'Quadros: {sample["frame_index"]} -> {interpolation["to_frame_index"]}'
@@ -226,10 +207,15 @@ def draw_frame(stimulus, sample, camera, report, time_ms):
     text(canvas, 'RESULTADO DA SESSAO', 520, 520, .55, ACCENT, 2)
     text(canvas, f'{report["valid_frames"]} / {report["frames"]} quadros', 520, 558, .58)
     text(canvas, 'com inferencia numerica', 520, 584, .48, MUTED)
-    error = report.get('validation', {}).get('calibrated', {}).get('mean_error_px')
+    validation = report.get('validation', {}).get('calibrated', {})
+    error = validation.get('mean_target_error_px', validation.get('mean_error_px'))
     text(canvas, 'Erro de validacao:', 520, 638, .56)
     text(canvas, f'{error:.0f} px' if error is not None else 'Indisponivel', 520, 681, .85, (112, 190, 255), 2)
-    text(canvas, f'Tela: {geometry["screen_width_px"]} x {geometry["screen_height_px"]}', 520, 710, .45, MUTED)
+    if 'validation_targets' in validation:
+        text(canvas, f'Alvos avaliados: {validation["evaluated_targets"]}/{validation["validation_targets"]}',
+             520, 710, .45, MUTED)
+    else:
+        text(canvas, f'Tela: {geometry["screen_width_px"]} x {geometry["screen_height_px"]}', 520, 710, .45, MUTED)
     state = 'Ponto estimado' if visible else 'Ponto indisponivel' if point is None else 'Ponto fora do estimulo'
     if visible and sample.get('interpolation'):
         state = 'Ponto interpolado'

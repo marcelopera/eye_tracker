@@ -145,8 +145,6 @@ def prepare_collection(metadata, settings, *, demonstration=False):
     validation = {(t.x_px, t.y_px) for t in config.targets if t.phase == 'validation'}
     if not validation:
         issues.append('missing_validation_targets')
-    if validation & {(t.x_px, t.y_px) for t in config.targets if t.phase == 'calibration'}:
-        raise ValueError('Calibração e validação precisam de posições distintas')
     if settings.criteria is None:
         issues.append('missing_acceptance_criteria')
     if metadata['estado'] != 'concluida':

@@ -19,8 +19,7 @@ class Detector:
         self.count += 1
         if self.count == 2:
             raise DetectionFailure("no_face")
-        iris = {"left": {"mediapipe": {"center_px": [10, 10], "radius_px": 5}, "refined": None}, "right": None}
-        return {}, {"face": [0, 0, 32, 24]}, {name: np.zeros((224, 224, 3), np.uint8) for name in ("face", "left", "right")}, iris
+        return {}, {"face": [0, 0, 32, 24]}, {name: np.zeros((224, 224, 3), np.uint8) for name in ("face", "left", "right")}
 
 
 class Model:
@@ -55,14 +54,12 @@ def test_video_to_export_preserves_failed_frames_and_missing_measurements(tmp_pa
     assert report["collection_status"] == "interrompida"
     assert report["synchronization"]["status"] == "unavailable"
     assert report["failure_counts"] == {"no_face": 1}
-    assert report['iris_detection'] == {'left': {'refined': 0, 'mediapipe_only': 2, 'unavailable': 1},
-                                        'right': {'refined': 0, 'mediapipe_only': 0, 'unavailable': 3}}
+    assert 'iris_detection' not in report
     rows = [json.loads(line) for line in (output / "samples.jsonl").read_text().splitlines()]
     assert [r["frame_index"] for r in rows] == [0, 1, 2]
     assert all(r["stimulus_time_ms"] is None and r["stimulus_px"] is None for r in rows)
     assert rows[1]["prediction_cm"] is None and "features" not in rows[0]
-    assert rows[1]['iris'] is None
-    assert rows[0]['iris']['left']['mediapipe']['center_px'] == [10, 10]
+    assert all('iris' not in row for row in rows)
     assert rows[0]["prediction_cm"] == [1., -2.]
     assert len((output / "samples.csv").read_text().splitlines()) == 4
     assert cv2.imread(str(output / report["previews"][0]["file"])).shape == (224, 672, 3)
@@ -82,7 +79,7 @@ def test_complete_controlled_pipeline_with_calibration_validation_and_stimulus(t
         for packet in stream.encode(): output.mux(packet)
     class AllFaces(Detector):
         def prepare(self, image):
-            return {}, {}, {n: np.zeros((224,224,3), np.uint8) for n in ('face','left','right')}, {}
+            return {}, {}, {n: np.zeros((224,224,3), np.uint8) for n in ('face','left','right')}
     origin = 10**12
     geometry = {"screen_width_px": 1000, "screen_height_px": 2000, "screen_width_mm": 100,
                 "screen_height_mm": 200, "camera_x_mm": 50, "camera_y_mm": 0,

@@ -15,13 +15,12 @@ import numpy as np
 
 from analysis import DEMONSTRATION_MEDIAN_FRAMES, Timeline, calibrate, evaluate, screen_point, stimulus_point, smooth_demonstration
 from config import ProcessingConfig
-from iris import iris_counts
 from itracker import FILES, REVISION, Model, digest
 from model_assets import ASSETS, LANDMARKER_SHA256, SUPER_RESOLUTION_MODELS, SUPER_RESOLUTION_SCALE
 from preprocess import CROP_SIDE, DetectionFailure, Preprocessor
 from video import camera_frames
 
-PIPELINE_VERSION = "1.4.0"
+PIPELINE_VERSION = "1.5.0"
 
 
 def write_json(path, value):
@@ -77,14 +76,15 @@ def process_session(video: Path, events: Path, models: Path, config_path: Path, 
                        "prediction_cm": None, "features": None, "screen_px": None, "stimulus_px": None,
                        "calibrated_screen_px": None, "calibrated_stimulus_px": None,
                        "target_px": [target.x_px, target.y_px] if target else None,
-                       "valid": False, "reason": None, "boxes": None, "iris": None,
+                       "target_start_ns": target.start_ns if target else None,
+                       "valid": False, "reason": None, "boxes": None,
                        "spatial_reason": "missing_geometry" if config.geometry is None else None,
                        "outside_screen": None, "outside_stimulus": None,
                        "calibrated_outside_screen": None, "calibrated_outside_stimulus": None}
                 try:
-                    inputs, boxes, crops, iris = detector.prepare(image)
+                    inputs, boxes, crops = detector.prepare(image)
                     prediction, features = model.predict(inputs)
-                    row.update(valid=True, prediction_cm=prediction[0].tolist(), features=features[0].tolist(), boxes=boxes, iris=iris)
+                    row.update(valid=True, prediction_cm=prediction[0].tolist(), features=features[0].tolist(), boxes=boxes)
                     row["screen_px"] = screen_point(row["prediction_cm"], config.geometry)
                     replace = None
                     if len(previews) >= config.preview_frames and row['phase'] in ('calibration', 'stimulus', 'validation') and not any(p.get('phase') == row['phase'] for p in previews):
@@ -117,7 +117,7 @@ def process_session(video: Path, events: Path, models: Path, config_path: Path, 
                             row[prefix + "outside_stimulus"] = not (0 <= mapped[0] < g.stimulus_width_px and 0 <= mapped[1] < g.stimulus_height_px)
             if config.demonstration:
                 smooth_demonstration(rows)
-            metrics = evaluate(rows, config.geometry, config.criteria)
+            metrics = evaluate(rows, config)
             count = len(rows)
             valid = sum(r["valid"] for r in rows)
             elapsed = time.monotonic() - started
@@ -139,7 +139,7 @@ def process_session(video: Path, events: Path, models: Path, config_path: Path, 
                        "processing_seconds": elapsed, "frames_per_second": count / elapsed,
                        "synchronization": timeline.report, "calibration": calibration,
                        "geometry_status": "provided" if config.geometry else "unavailable",
-                       "validation": metrics, "previews": previews, "iris_detection": iris_counts(rows),
+                       "validation": metrics, "previews": previews,
                        "demonstration_median_frames": DEMONSTRATION_MEDIAN_FRAMES if config.demonstration else None,
                        "scientific_validation": "classroom_demonstration" if config.demonstration else "requires_device_pilot",
                        "config_mode": "demonstration" if config.demonstration else "measured",

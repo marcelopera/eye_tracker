@@ -117,8 +117,12 @@ class ProcessingConfig(Strict):
     super_resolution: SuperResolution = Field(default_factory=SuperResolution)
 
     @model_validator(mode="after")
-    def targets_do_not_overlap(self):
+    def validate_targets(self):
         ordered = sorted(self.targets, key=lambda t: t.start_ns)
         if any(a.end_ns > b.start_ns for a, b in zip(ordered, ordered[1:])):
             raise ValueError("Intervalos de alvos não podem se sobrepor")
+        calibration = {(t.x_px, t.y_px) for t in self.targets if t.phase == "calibration"}
+        validation = {(t.x_px, t.y_px) for t in self.targets if t.phase == "validation"}
+        if calibration & validation:
+            raise ValueError("Calibração e validação precisam de posições distintas")
         return self

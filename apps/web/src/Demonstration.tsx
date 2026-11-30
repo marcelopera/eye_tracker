@@ -14,6 +14,7 @@ type Run = {
   progress: { frames_processed: number; stage: string } | null;
   config: { super_resolution?: { method: CropMethod; region: CropRegion } };
 };
+type DemonstrationStatus = { latest: Run | null; available: Run | null };
 const stages: Record<string, string> = {
   inference: 'Estimando o olhar', evaluation: 'Calibrando a sessão', rendering: 'Montando o MP4',
 };
@@ -27,6 +28,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export default function Demonstration({ sessionId }: { sessionId: string }) {
   const [run, setRun] = useState<Run | null>(null);
+  const [available, setAvailable] = useState<Run | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -35,14 +37,15 @@ export default function Demonstration({ sessionId }: { sessionId: string }) {
   const sequence = useRef(0);
   const active = run?.status === 'queued' || run?.status === 'running';
   const disabled = loading || busy || active;
-  const rendered = run?.config.super_resolution;
+  const rendered = available?.config.super_resolution;
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const ticket = ++sequence.current;
     try {
-      const value = await request<Run[]>(`/api/sessions/${sessionId}/runs`, { signal });
+      const value = await request<DemonstrationStatus>(`/api/sessions/${sessionId}/demonstration`, { signal });
       if (ticket === sequence.current && !signal?.aborted) {
-        setRun(value.find(item => item.kind === 'demonstration') ?? null);
+        setRun(value.latest);
+        setAvailable(value.available);
         setError('');
       }
     } catch (e) {
@@ -99,9 +102,9 @@ export default function Demonstration({ sessionId }: { sessionId: string }) {
     <div className="experiment-actions">
       <button type="button" className="refresh-button primary-button" disabled={disabled}
         onClick={() => void generate()}>
-        {busy ? 'Preparando…' : active ? 'Gerando demonstração…' : run?.demonstration_available ? 'Gerar novamente' : 'Gerar demonstração em MP4'}
+        {busy ? 'Preparando…' : active ? 'Gerando demonstração…' : available ? 'Gerar novamente' : 'Gerar demonstração em MP4'}
       </button>
-      {run?.demonstration_available && <a className="refresh-button" href={`/api/runs/${run.id}/demonstration?download=true`}>Baixar MP4</a>}
+      {available && <a className="refresh-button" href={`/api/runs/${available.id}/demonstration?download=true`}>Baixar MP4</a>}
       {error && !active && <button className="refresh-button" onClick={() => void refresh()}>Atualizar</button>}
     </div>
     {active && <p role="status" aria-live="polite">{run.status === 'queued' ? 'Na fila para processamento.' :
@@ -109,8 +112,8 @@ export default function Demonstration({ sessionId }: { sessionId: string }) {
       {' '}Você pode sair desta página e voltar depois.</p>}
     {error && <p role="alert" className="experiment-error">{error}</p>}
     {run?.status === 'failed' && <p role="alert" className="experiment-error">Não foi possível gerar o MP4. {run.error} Você pode tentar novamente.</p>}
-    {run?.demonstration_available && <>
-      <video className="demonstration-video" key={run.id} controls preload="metadata" src={`/api/runs/${run.id}/demonstration`} />
+    {available && <>
+      <video className="demonstration-video" key={available.id} controls preload="metadata" src={`/api/runs/${available.id}/demonstration`} />
       <p>Método usado na estimativa {methods[rendered?.method ?? 'bilinear']}
         {rendered && rendered.method !== 'bilinear' ? ` · ${regions[rendered.region]}` : ''}.</p>
     </>}

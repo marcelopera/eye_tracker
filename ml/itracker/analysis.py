@@ -7,19 +7,26 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 
 DEMONSTRATION_MEDIAN_FRAMES = 20
+MAX_INTERPOLATION_GAP_MS = 100
 
 
 def smooth_demonstration(rows):
     """Apply a causal median within each continuous stimulus segment."""
     history = deque(maxlen=DEMONSTRATION_MEDIAN_FRAMES)
+    previous_ns = None
     for row in rows:
         point = row.get('calibrated_stimulus_px')
-        if point is None or row['phase'] != 'stimulus':
+        event_ns = row.get('event_time_ns')
+        if point is None or row['phase'] != 'stimulus' or event_ns is None:
             history.clear()
+            previous_ns = None
             row['demo_stimulus_px'] = None
-        else:
-            history.append(point)
-            row['demo_stimulus_px'] = np.median(history, axis=0).tolist()
+            continue
+        if previous_ns is not None and not 0 < event_ns - previous_ns <= MAX_INTERPOLATION_GAP_MS * 1_000_000:
+            history.clear()
+        history.append(point)
+        previous_ns = event_ns
+        row['demo_stimulus_px'] = np.median(history, axis=0).tolist()
 
 
 class Timeline:
@@ -102,25 +109,48 @@ def calibrate(rows, config):
             "target_reference": "screen_px", "parameters": settings.model_dump(), "feature_standardization": "calibration_only"}
 
 
-def evaluate(rows, geometry, criteria):
+def evaluate(rows, config):
+    targets = {t.start_ns: t for t in config.targets if t.phase == "validation"}
+    rows_by_target = {start: [] for start in targets}
+    for row in rows:
+        if row["phase"] == "validation":
+            rows_by_target[row["target_start_ns"]].append(row)
+    geometry, criteria = config.geometry, config.criteria
     result = {}
-    validation = [r for r in rows if r["phase"] == "validation"]
     for variant, key in (("baseline", "screen_px"), ("calibrated", "calibrated_screen_px")):
-        errors = [float(np.linalg.norm(np.asarray(r[key]) - r["target_px"])) for r in validation
-                  if r[key] is not None and r["target_px"] is not None]
-        result[variant] = {"validation_frames": len(validation), "evaluated_frames": len(errors),
-                           "excluded_frames": len(validation) - len(errors),
+        errors, deltas, coverage = [], [], []
+        frames = 0
+        for start, target in targets.items():
+            samples = rows_by_target[start]
+            target_px = [target.x_px, target.y_px]
+            offsets = [np.asarray(r[key]) - target_px for r in samples if r[key] is not None]
+            distances = [float(np.linalg.norm(offset)) for offset in offsets]
+            count, evaluated = len(samples), len(distances)
+            frames += count
+            errors.extend(distances)
+            deltas.extend(offsets)
+            coverage.append({"start_ns": start, "end_ns": target.end_ns, "target_px": target_px,
+                             "validation_frames": count, "evaluated_frames": evaluated,
+                             "invalid_fraction": (count - evaluated) / count if count else None,
+                             "mean_error_px": float(np.mean(distances)) if distances else None})
+        target_errors = [entry["mean_error_px"] for entry in coverage if entry["mean_error_px"] is not None]
+        target_mean = float(np.mean(target_errors)) if target_errors else None
+        loss = (frames - len(errors)) / frames if frames else None
+        accepted = None
+        if criteria and coverage:
+            accepted = (len(target_errors) == len(coverage)
+                        and target_mean <= criteria.max_mean_error_px
+                        and all(entry["invalid_fraction"] <= criteria.max_invalid_fraction for entry in coverage))
+        result[variant] = {"validation_frames": frames, "evaluated_frames": len(errors),
+                           "excluded_frames": frames - len(errors),
                            "mean_error_px": float(np.mean(errors)) if errors else None,
                            "median_error_px": float(np.median(errors)) if errors else None,
-                           "p95_error_px": float(np.percentile(errors, 95)) if errors else None}
-        if errors and geometry:
-            cm = [float(np.linalg.norm((np.asarray(r[key]) - r["target_px"]) *
-                                       [geometry.screen_width_mm / geometry.screen_width_px / 10,
-                                        geometry.screen_height_mm / geometry.screen_height_px / 10]))
-                  for r in validation if r[key] is not None and r["target_px"] is not None]
-            result[variant]["mean_error_cm"] = float(np.mean(cm))
-        loss = (len(validation) - len(errors)) / len(validation) if validation else None
-        result[variant]["validation_invalid_fraction"] = loss
-        result[variant]["criteria_passed"] = (bool(np.mean(errors) <= criteria.max_mean_error_px and loss <= criteria.max_invalid_fraction)
-                                               if criteria and errors else None)
+                           "p95_error_px": float(np.percentile(errors, 95)) if errors else None,
+                           "validation_targets": len(coverage), "evaluated_targets": len(target_errors),
+                           "mean_target_error_px": target_mean, "targets": coverage,
+                           "validation_invalid_fraction": loss, "criteria_passed": accepted}
+        if deltas and geometry:
+            scale = [geometry.screen_width_mm / geometry.screen_width_px / 10,
+                     geometry.screen_height_mm / geometry.screen_height_px / 10]
+            result[variant]["mean_error_cm"] = float(np.mean(np.linalg.norm(np.asarray(deltas) * scale, axis=1)))
     return result

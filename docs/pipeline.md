@@ -62,15 +62,15 @@ Esses registros devem vir de uma medição do aparelho; escrever `evidence` não
 
 ## Alvos, calibração e critérios
 
-`targets` é uma lista de intervalos não sobrepostos `{"phase":"calibration" ou "validation","start_ns":...,"end_ns":...,"x_px":...,"y_px":...}`. Tempos estão no relógio de eventos indicado em `synchronization`; alvos estão em pixels físicos da tela. Forneça somente os intervalos de fixação aproveitados conforme o protocolo, já excluindo transições. Sem associação temporal aceita, nenhum quadro é usado para ajuste ou avaliação.
+`targets` é uma lista de intervalos não sobrepostos `{"phase":"calibration" ou "validation","start_ns":...,"end_ns":...,"x_px":...,"y_px":...}`. Tempos estão no relógio de eventos indicado em `synchronization`; alvos estão em pixels físicos da tela. As posições de calibração e validação precisam ser distintas. Forneça somente os intervalos de fixação aproveitados conforme o protocolo, já excluindo transições. Sem associação temporal aceita, nenhum quadro é usado para ajuste ou avaliação.
 
 `calibration` define explicitamente `kernel` (`linear`/`rbf`), `C`, `epsilon`, `gamma`, `min_samples` e `min_targets`. Não há parâmetros científicos presumidos. Dois SVRs usam as 128 features de `relufc2`; a padronização é ajustada **somente** sobre calibração. As features, scaler e SVRs podem ser reconstruídos com os originais, configuração e modelos identificados; os modelos Python não são desserializados de arquivos externos. O baseline bruto permanece disponível. Poucos dados geram `insufficient_calibration`.
 
-A validação só mede erro: média, mediana, P95 em pixels, média em cm quando há dimensões físicas, denominadores e exclusões por variante. `criteria` opcional contém `max_mean_error_px` e `max_invalid_fraction`; ausência gera critério não avaliado. O relatório não afirma precisão científica nem aprovação do piloto apenas porque a execução terminou. A proporção global de quadros sem inferência é separada das exclusões da validação.
+A validação registra média, mediana e P95 do erro em pixels entre os quadros avaliados, além da média em cm quando há dimensões físicas. Cada apresentação de um alvo tem sua própria contagem de quadros e seu erro médio. Apresentações sem amostras continuam no relatório. Quando `criteria` está presente, a aprovação exige amostras avaliáveis em todos os alvos, limite de erro na média com peso igual por apresentação e limite de quadros inválidos em cada apresentação. A fração de inválidos usa os quadros associados ao intervalo do alvo. A fração global de quadros sem inferência é registrada separadamente.
 
 ## Pré-processamento e inspeção
 
-O detector é Face Landmarker float16 v1, com SHA-256 fixado. Rejeita ausência de rosto e múltiplos rostos. Usa quadrado do conjunto de landmarks com fator 1,1 para rosto e fator 1,8 ao redor dos landmarks de cada olho; o lado é anatômico após desfazer o espelhamento. Recortes que alcançam as bordas repetem o pixel de borda. O tamanho de entrada do iTracker é 224×224, com interpolação bilinear por padrão. O pipeline subtrai a média oficial em BGR 0–255 e gera NCHW float32. O grid segue o arredondamento MATLAB e achatamento por linhas da [referência oficial](https://github.com/CSAILVision/GazeCapture/blob/e4af90da3c4c9068fbce433fa648d1f9bc7a394b/code/faceGridFromFaceRect.m).
+O detector é Face Landmarker float16 v1, com SHA-256 fixado. Rejeita ausência de rosto e múltiplos rostos. Usa quadrado dos 468 landmarks faciais com fator 1,1 para rosto e fator 1,8 ao redor dos landmarks de cada olho; o lado é anatômico após desfazer o espelhamento. Recortes que alcançam as bordas repetem o pixel de borda. O tamanho de entrada do iTracker é 224×224, com interpolação bilinear por padrão. O pipeline subtrai a média oficial em BGR 0–255 e gera NCHW float32. O grid segue o arredondamento MATLAB e achatamento por linhas da [referência oficial](https://github.com/CSAILVision/GazeCapture/blob/e4af90da3c4c9068fbce433fa648d1f9bc7a394b/code/faceGridFromFaceRect.m).
 
 ### Super-resolução dos recortes
 
@@ -88,11 +88,9 @@ O serviço `models` do Compose baixa e verifica ambos os pesos no volume `gaze_m
 
 As três médias `.mat` foram comparadas numericamente com os `binaryproto` oficiais nesta implementação: diferença máxima zero, sem inversão de canais. A configuração Caffe não contém normalização por 255. Isso não torna os recortes MediaPipe equivalentes às detecções Apple de treinamento. Recortes válidos são disponibilizados como imagens locais para inspeção pelo pesquisador, com índice e fase do quadro; quando possível, a seleção cobre calibração, estímulo e validação. Não publique imagens ou vídeos identificáveis no GitHub.
 
-### Detecção da íris
+### Suavização do ponto de olhar
 
-A análise da íris usa os recortes originais dos olhos. A busca parte do centro e do raio estimados pelo MediaPipe e usa um gaussiano 3×3, CLAHE e Canny. O ajuste de elipse usa bordas próximas à íris, dentro da abertura do olho e com gradiente compatível com o contorno externo. Quando não há suporte suficiente para a elipse, permanece disponível a estimativa inicial do MediaPipe. Essa etapa produz medições para visualização e exportação. O iTracker recebe os recortes em BGR configurados para inferência.
-
-Em `samples.jsonl`, `iris.left` e `iris.right` incluem `mediapipe` e, quando aceito, `refined`. As coordenadas são em pixels do recorte original de cada olho em `boxes`. `summary.json` conta por olho os quadros com refinamento, os que só têm MediaPipe e os indisponíveis. O MP4 desenha a elipse refinada ou o círculo estimado pelo MediaPipe sobre o quadro correspondente. O ponto de olhar exibido usa uma mediana móvel de até 20 quadros, com reinício após estimativas ausentes ou mudança de fase. A janela utilizada fica em `demonstration_median_frames`.
+O MP4 usa uma mediana móvel de até 20 quadros. A janela reinicia quando falta uma estimativa, muda a fase ou há uma lacuna de mais de 100 ms. O tamanho da janela fica registrado em `demonstration_median_frames`.
 
 ## Saídas e verificação
 

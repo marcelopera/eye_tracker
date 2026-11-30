@@ -288,6 +288,7 @@ class MainActivity : AppCompatActivity(), SessionHost {
         val view = PlayerView(this@MainActivity).apply { useController = false }
         content.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         var first = true
+        var geometryRecorded = false
         var observing = true
         val factory = RenderedFrames(this@MainActivity) { pts, time ->
             if (observing) {
@@ -295,16 +296,22 @@ class MainActivity : AppCompatActivity(), SessionHost {
                 if (first) {
                     first = false
                     onStarted(time)
+                }
+                if (!geometryRecorded) {
                     val surface = view.videoSurfaceView
-                    val location = IntArray(2)
-                    surface?.getLocationOnScreen(location)
                     val size = view.player?.videoSize
-                    if (surface != null && size != null && surface.width > 0 && surface.height > 0) {
+                    if (surface != null && surface.isLaidOut && !surface.isLayoutRequested &&
+                        surface.width > 0 && surface.height > 0 &&
+                        size != null && size.width > 0 && size.height > 0
+                    ) {
+                        val location = IntArray(2)
+                        surface.getLocationOnScreen(location)
                         measured("stimulus_geometry_v1", time, JSONObject()
                             .put("x_px", location[0]).put("y_px", location[1])
                             .put("width_px", surface.width).put("height_px", surface.height)
                             .put("video_width_px", size.width).put("video_height_px", size.height)
                             .put("rotation_degrees", size.unappliedRotationDegrees))
+                        geometryRecorded = true
                     }
                 }
             }
@@ -322,7 +329,11 @@ class MainActivity : AppCompatActivity(), SessionHost {
             player.setMediaItem(MediaItem.fromUri(uri))
             player.prepare()
             player.play()
-            if (end.await()) VideoPlayback.Finished(System.nanoTime()) else VideoPlayback.Failed(-1, -1)
+            if (end.await() && geometryRecorded) {
+                VideoPlayback.Finished(System.nanoTime())
+            } else {
+                VideoPlayback.Failed(-1, -1)
+            }
         } finally {
             observing = false
             view.player = null
