@@ -226,6 +226,7 @@ def overlay_samples(path):
             if stamp is not None and (stamp not in index or (not index[stamp]["valid"] and row["valid"])):
                 row.pop("features", None)
                 row.pop("boxes", None)
+                row.pop("iris", None)
                 index[stamp] = row
     return index
 

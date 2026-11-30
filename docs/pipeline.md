@@ -88,6 +88,12 @@ O serviço `models` do Compose baixa e verifica ambos os pesos no volume `gaze_m
 
 As três médias `.mat` foram comparadas numericamente com os `binaryproto` oficiais nesta implementação: diferença máxima zero, sem inversão de canais. A configuração Caffe não contém normalização por 255. Isso não torna os recortes MediaPipe equivalentes às detecções Apple de treinamento. Recortes válidos são disponibilizados como imagens locais para inspeção pelo pesquisador, com índice e fase do quadro; quando possível, a seleção cobre calibração, estímulo e validação. Não publique imagens ou vídeos identificáveis no GitHub.
 
+### Detecção da íris
+
+A análise da íris usa os recortes originais dos olhos. A busca parte do centro e do raio estimados pelo MediaPipe e usa um gaussiano 3×3, CLAHE e Canny. O ajuste de elipse usa bordas próximas à íris, dentro da abertura do olho e com gradiente compatível com o contorno externo. Quando não há suporte suficiente para a elipse, permanece disponível a estimativa inicial do MediaPipe. Essa etapa produz medições para visualização e exportação. O iTracker recebe os recortes em BGR configurados para inferência.
+
+Em `samples.jsonl`, `iris.left` e `iris.right` incluem `mediapipe` e, quando aceito, `refined`. As coordenadas são em pixels do recorte original de cada olho em `boxes`. `summary.json` conta por olho os quadros com refinamento, os que só têm MediaPipe e os indisponíveis. O MP4 desenha a elipse refinada ou o círculo estimado pelo MediaPipe sobre o quadro correspondente. O ponto de olhar exibido usa uma mediana móvel de até 20 quadros, com reinício após estimativas ausentes ou mudança de fase. A janela utilizada fica em `demonstration_median_frames`.
+
 ## Saídas e verificação
 
 `samples.jsonl` mantém um registro por quadro, inclusive inválidos, PTS/base originais, fase, tempo associado, motivo de falha, previsão bruta, coordenadas baseline/calibradas, flags de posição e caixas dos recortes. `samples.csv` apresenta os mesmos valores essenciais em colunas; ausentes ficam vazios. `summary.json` registra proveniência, parâmetros, sincronização, calibração, métricas, duração e vazão. As features são exportadas somente se solicitadas, mas sempre estão disponíveis durante o ajuste.

@@ -6,6 +6,7 @@ import numpy as np
 from scipy.io import loadmat
 
 from config import SuperResolution
+from iris import IrisDetector
 from model_assets import LANDMARKER_SHA256, SUPER_RESOLUTION_MODELS, SUPER_RESOLUTION_SCALE, digest, verify
 
 CROP_SIDE = 224
@@ -80,6 +81,7 @@ class Preprocessor:
         if any(a.shape != (CROP_SIDE, CROP_SIDE, 3) or not np.isfinite(a).all() for a in self.means.values()):
             raise ValueError("Médias incompatíveis")
         self.resizer = CropResizer(directory, super_resolution or SuperResolution())
+        self.iris_detector = IrisDetector()
         self.mp = mp
         self.detector = mp.tasks.vision.FaceLandmarker.create_from_options(
             mp.tasks.vision.FaceLandmarkerOptions(
@@ -102,9 +104,11 @@ class Preprocessor:
         boxes = {"face": square(points, 1.1),
                  "left": square(points[[362, 385, 387, 263, 373, 380]], 1.8),
                  "right": square(points[[33, 160, 158, 133, 153, 144]], 1.8)}
-        crops = {name: self.resizer.resize(name, crop(image, box))
-                 for name, box in boxes.items()}
+        native_crops = {name: crop(image, box) for name, box in boxes.items()}
+        iris = {name: self.iris_detector.detect(name, native_crops[name], points, boxes[name][:2])
+                for name in ("left", "right")}
+        crops = {name: self.resizer.resize(name, region) for name, region in native_crops.items()}
         inputs = {name: (value.astype(np.float32) - self.means[name]).transpose(2, 0, 1)[None].copy()
                   for name, value in crops.items()}
         inputs["grid"] = face_grid(boxes["face"], width, height)
-        return inputs, boxes, crops
+        return inputs, boxes, crops, iris

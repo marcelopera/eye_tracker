@@ -75,6 +75,7 @@ def test_grid_matlab_rounding_row_order_and_repeated_edges():
 def test_preprocessing_keeps_bgr_scale_nchw_and_anatomical_eye_order(tmp_path):
     from types import SimpleNamespace
     from preprocess import Preprocessor
+    from iris import IrisDetector
     points = [SimpleNamespace(x=.1, y=.1) for _ in range(468)]
     points[1] = SimpleNamespace(x=.9, y=.9)
     for indices, center in (([362,385,387,263,373,380], .75), ([33,160,158,133,153,144], .25)):
@@ -82,16 +83,18 @@ def test_preprocessing_keeps_bgr_scale_nchw_and_anatomical_eye_order(tmp_path):
             points[index] = SimpleNamespace(x=center + (i%2)*.1, y=.4 + (i%3)*.02)
     processor = Preprocessor.__new__(Preprocessor)
     processor.resizer = CropResizer(tmp_path, SuperResolution())
+    processor.iris_detector = IrisDetector()
     processor.mp = SimpleNamespace(Image=lambda **kwargs: kwargs, ImageFormat=SimpleNamespace(SRGB=1))
     processor.detector = SimpleNamespace(detect=lambda _: SimpleNamespace(face_landmarks=[points]))
     processor.means = {name: np.full((224,224,3), [1,2,3], dtype=np.float32) for name in ('face','left','right')}
     image = np.full((100,100,3), [11,22,33], dtype=np.uint8)
-    inputs, boxes, _ = processor.prepare(image)
+    inputs, boxes, _, iris = processor.prepare(image)
     for name in ('face','left','right'):
         assert inputs[name].dtype == np.float32 and inputs[name].shape == (1,3,224,224)
         np.testing.assert_array_equal(inputs[name][0,:,0,0], [10,20,30])
     assert boxes['left'][0] > boxes['right'][0]
     assert inputs['grid'].shape == (1,625)
+    assert iris == {'left': None, 'right': None}
     processor.detector = SimpleNamespace(detect=lambda _: SimpleNamespace(face_landmarks=[points,points]))
     with pytest.raises(DetectionFailure, match='multiple_faces'):
         processor.prepare(image)
@@ -145,3 +148,16 @@ def test_demo_cursor_suppresses_spikes_and_resets_at_missing_frames():
     assert rows[2]['demo_stimulus_px']==[11,20]
     assert rows[4]['demo_stimulus_px'] is None
     assert rows[5]['demo_stimulus_px']==[100,200]
+
+
+def test_demo_cursor_keeps_only_the_last_twenty_frames():
+    from analysis import smooth_demonstration
+
+    rows = [{'phase': 'stimulus', 'calibrated_stimulus_px': [i, 2*i]} for i in range(21)]
+    rows.append({'phase': 'validation', 'calibrated_stimulus_px': [21, 42]})
+    rows.append({'phase': 'stimulus', 'calibrated_stimulus_px': [22, 44]})
+    smooth_demonstration(rows)
+    assert rows[19]['demo_stimulus_px'] == [9.5, 19]
+    assert rows[20]['demo_stimulus_px'] == [10.5, 21]
+    assert rows[21]['demo_stimulus_px'] is None
+    assert rows[22]['demo_stimulus_px'] == [22, 44]

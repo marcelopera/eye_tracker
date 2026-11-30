@@ -6,10 +6,12 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 
+DEMONSTRATION_MEDIAN_FRAMES = 20
+
 
 def smooth_demonstration(rows):
-    """Causal five-frame median; never bridge a missing point or another protocol phase."""
-    history = deque(maxlen=5)
+    """Apply a causal median within each continuous stimulus segment."""
+    history = deque(maxlen=DEMONSTRATION_MEDIAN_FRAMES)
     for row in rows:
         point = row.get('calibrated_stimulus_px')
         if point is None or row['phase'] != 'stimulus':

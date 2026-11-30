@@ -128,9 +128,11 @@ def test_preparation_validation_failure_and_media_interval_are_explicit(tmp_path
     result.mkdir(parents=True)
     (result/'summary.json').write_text(json.dumps({'config':{'synchronization':{'presented_frames':[
         {'media_time_ms':100,'duration_ms':400,'media_duration_ms':100}]}}}))
-    (result/'samples.jsonl').write_text(json.dumps({'stimulus_time_ms':100,'valid':True})+'\n')
+    (result/'samples.jsonl').write_text(json.dumps({'stimulus_time_ms':100,'valid':True,'iris':{'left':None}})+'\n')
     with connect() as db: db.execute("UPDATE processing_runs SET status='completed' WHERE id=?",(first['id'],))
-    assert client.get(f"/api/runs/{first['id']}/at?time_ms=150").json()['sample'] is not None
+    sample = client.get(f"/api/runs/{first['id']}/at?time_ms=150").json()['sample']
+    assert sample['valid'] and 'iris' not in sample
+    assert client.get(f"/api/runs/{first['id']}/samples").json()['items'][0]['iris'] == {'left':None}
     assert client.get(f"/api/runs/{first['id']}/at?time_ms=300").json()['sample'] is None
 
 
