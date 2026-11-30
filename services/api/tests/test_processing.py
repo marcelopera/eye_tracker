@@ -156,13 +156,16 @@ def run_queued(run_id):
     processing.execute(row)
 
 
-def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_path, monkeypatch):
+@pytest.mark.parametrize('crop_settings', [None, {'method': 'espcn', 'region': 'all'}])
+def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_path, monkeypatch, crop_settings):
     from types import SimpleNamespace
     demo_setup(tmp_path, monkeypatch)
     calls = []
     def processor(command, **kwargs):
         calls.append(command)
         if 'process' in command:
+            config = Path(command[command.index('--config') + 1])
+            assert json.loads(config.read_text()).get('super_resolution') == crop_settings
             results = Path(command[command.index('--output') + 1])
             results.mkdir()
             (results / 'summary.json').write_text('{}')
@@ -172,7 +175,9 @@ def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_pat
             Path(command[command.index('--output') + 1]).write_bytes(b'complete-mp4')
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(processing.subprocess, 'run', processor)
-    first = client.post('/api/sessions/session/demonstration')
+    endpoint = '/api/sessions/session/demonstration'
+    assert client.post(endpoint, json={'method': 'unknown'}).status_code == 422
+    first = client.post(endpoint, json=crop_settings) if crop_settings else client.post(endpoint)
     assert first.status_code == 202
     run = first.json()
     assert run['kind'] == 'demonstration' and not run['demonstration_available']

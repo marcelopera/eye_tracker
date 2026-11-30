@@ -169,7 +169,7 @@ def draw_frame(stimulus, sample, camera, report, time_ms):
     text(canvas, f'Tempo do estimulo: {time_ms/1000:05.2f} s', 36, 910, .62)
     text(canvas, 'Ponto: calibracao da sessao + mediana de 5 amostras', 36, 939, .45, MUTED)
     text(canvas, 'CAMERA FRONTAL', 520, 90, .55, MUTED)
-    text(canvas, 'ENTRADAS DO iTRACKER', 810, 90, .55, MUTED)
+    text(canvas, 'RECORTES DA CAMERA', 810, 90, .55, MUTED)
     if sample and camera is not None:
         paste_fit(canvas, camera, 520, 108, 240, 320)
         boxes = sample.get('boxes') or {}
@@ -185,11 +185,13 @@ def draw_frame(stimulus, sample, camera, report, time_ms):
         text(canvas, 'Sem amostra associada neste intervalo', 520, 250, .65, MUTED)
     text(canvas, 'PIPELINE', 810, 394, .65, ACCENT, 2)
     rotation = report['config']['capture']['rotation_degrees']
+    method = report['config'].get('super_resolution', {}).get('method', 'bilinear')
+    method_label = {'bilinear': 'bilinear', 'bicubic': 'bicubica', 'fsrcnn': 'FSRCNN 2x', 'espcn': 'ESPCN 2x'}[method]
     steps = [
         ('01  Captura Android', 'Video frontal + eventos + timestamps'),
         ('02  Orientacao e sincronizacao', f'Rotacao {rotation} graus; PTS -> tempo do estimulo'),
         ('03  MediaPipe', 'Rosto, olhos e grid facial 25 x 25'),
-        ('04  iTracker congelado', 'Previsao bruta em cm + 128 features'),
+        ('04  iTracker congelado', f'Recortes: {method_label} | Previsao bruta + 128 features'),
         ('05  Calibracao da sessao', 'Dois SVRs -> pixels da tela -> estimulo'),
         ('06  Visualizacao', 'Mediana + interpolacao de lacunas curtas'),
     ]

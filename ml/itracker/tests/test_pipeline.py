@@ -2,14 +2,16 @@ import json
 
 import cv2
 import numpy as np
+import pytest
 
+from model_assets import ASSETS
 from pipeline import process_session
 from preprocess import DetectionFailure
 from test_video import make_video
 
 
 class Detector:
-    def __init__(self, directory):
+    def __init__(self, directory, *, super_resolution):
         self.count = 0
     def close(self):
         pass
@@ -27,13 +29,27 @@ class Model:
         return np.array([[1., -2.]], np.float32), np.zeros((1, 128), np.float32)
 
 
-def test_video_to_export_preserves_failed_frames_and_missing_measurements(tmp_path):
+@pytest.mark.parametrize('settings', [{}, {'super_resolution': {'method': 'fsrcnn', 'region': 'all'}}])
+def test_video_to_export_preserves_failed_frames_and_missing_measurements(tmp_path, settings):
     video, events, config = [tmp_path / name for name in ("video.mkv", "sessao.json", "config.json")]
     make_video(video)
     events.write_text(json.dumps({"estado": "interrompida", "eventos": []}))
-    config.write_text(json.dumps({"schema_version": 1, "capture": {"rotation_degrees": 0, "mirrored": False}}))
+    config.write_text(json.dumps({"schema_version": 1, "capture": {"rotation_degrees": 0, "mirrored": False}, **settings}))
     output = tmp_path / "results"
-    report = process_session(video, events, tmp_path, config, output, preprocessor_factory=Detector, model_factory=Model)
+    expected = settings.get('super_resolution', {'method': 'bilinear', 'region': 'eyes'})
+
+    def detector(directory, *, super_resolution):
+        assert super_resolution.model_dump() == expected
+        return Detector(directory, super_resolution=super_resolution)
+
+    report = process_session(video, events, tmp_path, config, output, preprocessor_factory=detector, model_factory=Model)
+    if settings:
+        name = 'FSRCNN_x2.pb'
+        assert report['preprocessing']['super_resolution'] == {**expected, 'model': name, 'scale': 2, 'max_input_side_exclusive': 224}
+        assert report['model_sha256'][name] == ASSETS[name][1]
+    else:
+        assert report['preprocessing']['super_resolution']['method'] == 'bilinear'
+        assert 'FSRCNN_x2.pb' not in report['model_sha256']
     assert report["frames"] == 3 and report["valid_frames"] == 2
     assert report["collection_status"] == "interrompida"
     assert report["synchronization"]["status"] == "unavailable"

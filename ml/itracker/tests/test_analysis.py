@@ -1,10 +1,12 @@
+import cv2
 import numpy as np
 import pytest
 from pydantic import ValidationError
 
 from analysis import Timeline, calibrate, evaluate, screen_point, stimulus_point
-from config import ProcessingConfig
-from preprocess import crop, face_grid, DetectionFailure
+from config import ProcessingConfig, SuperResolution
+from model_assets import SUPER_RESOLUTION_MODELS
+from preprocess import CropResizer, crop, face_grid, DetectionFailure
 
 
 def config(**values):
@@ -70,7 +72,7 @@ def test_grid_matlab_rounding_row_order_and_repeated_edges():
         config(targets=[{"phase": "validation", "start_ns": 1, "end_ns": 1, "x_px": 0, "y_px": 0}])
 
 
-def test_preprocessing_keeps_bgr_scale_nchw_and_anatomical_eye_order():
+def test_preprocessing_keeps_bgr_scale_nchw_and_anatomical_eye_order(tmp_path):
     from types import SimpleNamespace
     from preprocess import Preprocessor
     points = [SimpleNamespace(x=.1, y=.1) for _ in range(468)]
@@ -79,6 +81,7 @@ def test_preprocessing_keeps_bgr_scale_nchw_and_anatomical_eye_order():
         for i,index in enumerate(indices):
             points[index] = SimpleNamespace(x=center + (i%2)*.1, y=.4 + (i%3)*.02)
     processor = Preprocessor.__new__(Preprocessor)
+    processor.resizer = CropResizer(tmp_path, SuperResolution())
     processor.mp = SimpleNamespace(Image=lambda **kwargs: kwargs, ImageFormat=SimpleNamespace(SRGB=1))
     processor.detector = SimpleNamespace(detect=lambda _: SimpleNamespace(face_landmarks=[points]))
     processor.means = {name: np.full((224,224,3), [1,2,3], dtype=np.float32) for name in ('face','left','right')}
@@ -92,6 +95,46 @@ def test_preprocessing_keeps_bgr_scale_nchw_and_anatomical_eye_order():
     processor.detector = SimpleNamespace(detect=lambda _: SimpleNamespace(face_landmarks=[points,points]))
     with pytest.raises(DetectionFailure, match='multiple_faces'):
         processor.prepare(image)
+
+
+@pytest.mark.parametrize('method', ['fsrcnn', 'espcn'])
+@pytest.mark.parametrize('region, selected', [('eyes', {'left', 'right'}), ('face', {'face'}), ('all', {'face', 'left', 'right'})])
+def test_super_resolution_uses_native_crops_in_selected_regions(tmp_path, monkeypatch, method, region, selected):
+    from types import SimpleNamespace
+    import preprocess
+
+    calls = []
+    source = np.arange(9 * 7 * 3, dtype=np.uint8).reshape(9, 7, 3)
+    upscaled = np.full((18, 14, 3), [19, 81, 223], dtype=np.uint8)
+
+    def upsample(image):
+        np.testing.assert_array_equal(image, source)
+        calls.append('upsample')
+        return upscaled
+
+    network = SimpleNamespace(readModel=lambda path: calls.append(path), setModel=lambda *args: calls.append(args), upsample=upsample)
+    monkeypatch.setattr(cv2.dnn_superres, 'DnnSuperResImpl_create', lambda: network)
+    monkeypatch.setattr(preprocess, 'verify', lambda directory, names: calls.append((directory, names)))
+    resizer = CropResizer(tmp_path, SuperResolution(method=method, region=region))
+    weights = SUPER_RESOLUTION_MODELS[method]
+    assert calls == [(tmp_path, (weights,)), str(tmp_path / weights), (method, 2)]
+
+    for name in ('left', 'right', 'face'):
+        expected = cv2.resize(upscaled if name in selected else source, (224, 224), interpolation=cv2.INTER_LINEAR)
+        np.testing.assert_array_equal(resizer.resize(name, source), expected)
+    large = np.zeros((224, 224, 3), dtype=np.uint8)
+    np.testing.assert_array_equal(resizer.resize(next(iter(selected)), large), large)
+    assert calls[3:] == ['upsample'] * len(selected)
+
+
+def test_bicubic_control_and_incompatible_weights(tmp_path):
+    source = np.arange(9 * 7 * 3, dtype=np.uint8).reshape(9, 7, 3)
+    resizer = CropResizer(tmp_path, SuperResolution(method='bicubic'))
+    np.testing.assert_array_equal(resizer.resize('right', source), cv2.resize(source, (224, 224), interpolation=cv2.INTER_CUBIC))
+    np.testing.assert_array_equal(resizer.resize('face', source), cv2.resize(source, (224, 224), interpolation=cv2.INTER_LINEAR))
+    (tmp_path / SUPER_RESOLUTION_MODELS['fsrcnn']).write_bytes(b'invalid weights')
+    with pytest.raises(ValueError, match='download-super-resolution'):
+        CropResizer(tmp_path, SuperResolution(method='fsrcnn'))
 
 
 def test_demo_cursor_suppresses_spikes_and_resets_at_missing_frames():

@@ -1,7 +1,7 @@
 """Build analysis inputs from instrumented collections and explicit pilot measurements."""
 import json
 from pydantic import Field, FiniteFloat
-from config import Strict, Capture, Geometry, Calibration, Criteria, ProcessingConfig, Synchronization, Target
+from config import Strict, Capture, Geometry, Calibration, Criteria, ProcessingConfig, SuperResolution, Synchronization, Target
 
 
 class PhysicalMeasurements(Strict):
@@ -27,6 +27,7 @@ class PilotSettings(Strict):
     calibration: Calibration | None = None
     criteria: Criteria | None = None
     export_features: bool = False
+    super_resolution: SuperResolution = Field(default_factory=SuperResolution)
 
 
 def prepare_collection(metadata, settings, *, demonstration=False):
@@ -35,7 +36,7 @@ def prepare_collection(metadata, settings, *, demonstration=False):
     settings = PilotSettings.model_validate(settings)
     config = ProcessingConfig(schema_version=1, capture=Capture(rotation_degrees=0, mirrored=False),
                               calibration=settings.calibration, criteria=settings.criteria,
-                              export_features=settings.export_features)
+                              export_features=settings.export_features, super_resolution=settings.super_resolution)
     issues = []
     groups = {}
     if not isinstance(metadata, dict) or metadata.get('estado') not in ('concluida', 'interrompida'):

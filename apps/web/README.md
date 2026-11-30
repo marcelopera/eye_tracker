@@ -24,4 +24,4 @@ O lockfile é usado com npm ci no [Dockerfile](Dockerfile), sem exigir Node no h
 As rotas `/docs` e `/openapi.json` também são encaminhadas à API.
 Configuração de portas e comandos de operação: [README da raiz](../../README.md).
 
-O MP4 mostra estímulo, olhar estimado, câmera sincronizada, recortes e as etapas da pipeline, sem o cabeçalho superior de marca. A precisão da calibração aparece no próprio vídeo. Não são solicitadas medidas físicas ou configurações manuais no webapp. As rotas técnicas de análise e CSV/JSONL continuam disponíveis na API.
+O MP4 mostra estímulo, olhar estimado, câmera sincronizada, recortes e as etapas da pipeline. Antes de gerar, escolha o método para os recortes e, se aplicável, a região. A interpolação bilinear é o padrão. O erro de validação aparece no vídeo. As rotas técnicas de análise e CSV/JSONL continuam disponíveis na API.

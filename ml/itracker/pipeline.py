@@ -16,10 +16,11 @@ import numpy as np
 from analysis import Timeline, calibrate, evaluate, screen_point, stimulus_point, smooth_demonstration
 from config import ProcessingConfig
 from itracker import FILES, REVISION, Model, digest
-from preprocess import DetectionFailure, LANDMARKER_SHA256, Preprocessor
+from model_assets import ASSETS, LANDMARKER_SHA256, SUPER_RESOLUTION_MODELS, SUPER_RESOLUTION_SCALE
+from preprocess import CROP_SIDE, DetectionFailure, Preprocessor
 from video import camera_frames
 
-PIPELINE_VERSION = "1.2.0"
+PIPELINE_VERSION = "1.3.0"
 
 
 def write_json(path, value):
@@ -51,7 +52,7 @@ def process_session(video: Path, events: Path, models: Path, config_path: Path, 
     output.parent.mkdir(parents=True, exist_ok=True)
     timeline = Timeline(config.synchronization)
     model = model_factory(models)
-    detector = preprocessor_factory(models)
+    detector = preprocessor_factory(models, super_resolution=config.super_resolution)
     rows = []
     try:
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=".processing-") as temporary:
@@ -119,8 +120,12 @@ def process_session(video: Path, events: Path, models: Path, config_path: Path, 
             count = len(rows)
             valid = sum(r["valid"] for r in rows)
             elapsed = time.monotonic() - started
+            model_hashes = {name: value[1] for name, value in FILES.items()}
+            super_resolution_model = SUPER_RESOLUTION_MODELS.get(config.super_resolution.method)
+            if super_resolution_model:
+                model_hashes[super_resolution_model] = ASSETS[super_resolution_model][1]
             summary = {"pipeline_version": PIPELINE_VERSION, "run_id": run_id, "model_revision": REVISION,
-                       "model_sha256": {name: value[1] for name, value in FILES.items()},
+                       "model_sha256": model_hashes,
                        "source_sha256": {p.name: digest(p) for p in sorted(Path(__file__).parent.glob("*.py"))},
                        "dependencies_sha256": digest(Path(__file__).parent / "uv.lock"),
                        "detector_sha256": LANDMARKER_SHA256, "config": config.model_dump(),
@@ -136,7 +141,12 @@ def process_session(video: Path, events: Path, models: Path, config_path: Path, 
                        "validation": metrics, "previews": previews,
                        "scientific_validation": "classroom_demonstration" if config.demonstration else "requires_device_pilot",
                        "config_mode": "demonstration" if config.demonstration else "measured",
-                       "preprocessing": {"channels": "BGR", "scale": "0..255 minus official mean", "resize": "bilinear",
+                       "preprocessing": {"channels": "BGR", "scale": "0..255 minus official mean",
+                                         "resize": "bicubic for eligible crops, bilinear elsewhere" if config.super_resolution.method == "bicubic" else "bilinear",
+                                         "super_resolution": {**config.super_resolution.model_dump(),
+                                                              "max_input_side_exclusive": CROP_SIDE,
+                                                              "scale": SUPER_RESOLUTION_SCALE if super_resolution_model else None,
+                                                              "model": super_resolution_model},
                                          "face_square_margin": 1.1, "eye_square_margin": 1.8,
                                          "padding": "replicate", "grid": "25x25 row-major, MATLAB rounding",
                                          "detector_equivalence": "not_equivalent_to_Apple"}}

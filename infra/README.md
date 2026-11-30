@@ -11,14 +11,14 @@ docker compose ps
 
 A interface fica em [localhost:8080](http://localhost:8080). O Nginx serve o build
 React e encaminha `/api/`, `/docs` e `/openapi.json` à API pela rede interna do
-Compose. Na primeira execução, `models` baixa os arquivos oficiais do iTracker e do
-MediaPipe e verifica os hashes fixados. A API aguarda essa etapa terminar com sucesso;
+Compose. Na primeira execução, `models` baixa os arquivos do iTracker, MediaPipe,
+FSRCNN e ESPCN e verifica os hashes fixados. A API aguarda essa etapa terminar com sucesso;
 o webapp aguarda o healthcheck da API. O serviço `models` fica em `Exited (0)` quando
 concluído, o que é esperado.
 
 Todos os serviços executam com usuário sem privilégios, filesystem somente de
 leitura e uma área temporária gravável. `experiment_data` guarda banco, vídeos e
-resultados; `gaze_models` guarda os seis arquivos dos modelos. A preparação pode gravar
+resultados; `gaze_models` guarda os arquivos do iTracker, MediaPipe, FSRCNN e ESPCN. A preparação pode gravar
 no volume dos modelos e a API o monta somente para leitura. Não é necessário criar
 pastas nem ajustar permissões no host.
 

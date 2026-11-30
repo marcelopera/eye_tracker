@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+const methods = { bilinear: 'Bilinear', bicubic: 'Bicúbica', fsrcnn: 'FSRCNN 2×', espcn: 'ESPCN 2×' };
+const regions = { eyes: 'Olhos', face: 'Rosto', all: 'Olhos e rosto' };
+type CropMethod = keyof typeof methods;
+type CropRegion = keyof typeof regions;
+
 type Run = {
   id: string;
   kind: string;
@@ -7,6 +12,7 @@ type Run = {
   error: string | null;
   demonstration_available: boolean;
   progress: { frames_processed: number; stage: string } | null;
+  config: { super_resolution?: { method: CropMethod; region: CropRegion } };
 };
 const stages: Record<string, string> = {
   inference: 'Estimando o olhar', evaluation: 'Calibrando a sessão', rendering: 'Montando o MP4',
@@ -24,8 +30,12 @@ export default function Demonstration({ sessionId }: { sessionId: string }) {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [method, setMethod] = useState<CropMethod>('bilinear');
+  const [region, setRegion] = useState<CropRegion>('eyes');
   const sequence = useRef(0);
   const active = run?.status === 'queued' || run?.status === 'running';
+  const disabled = loading || busy || active;
+  const rendered = run?.config.super_resolution;
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const ticket = ++sequence.current;
@@ -60,7 +70,11 @@ export default function Demonstration({ sessionId }: { sessionId: string }) {
     sequence.current += 1;
     setBusy(true); setError('');
     try {
-      const value = await request<Run>(`/api/sessions/${sessionId}/demonstration`, { method: 'POST' });
+      const value = await request<Run>(`/api/sessions/${sessionId}/demonstration`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ method, region }),
+      });
       setRun(value);
     } catch (e) {
       // Refresh an attempt that may have been accepted before a connection failure.
@@ -70,8 +84,20 @@ export default function Demonstration({ sessionId }: { sessionId: string }) {
   }
 
   return <section className="demonstration" aria-label="Demonstração em MP4">
+    <div className="crop-settings">
+      <label>Método para os recortes
+        <select value={method} disabled={disabled} onChange={event => setMethod(event.target.value as CropMethod)}>
+          {Object.entries(methods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
+      {method !== 'bilinear' && <label>Aplicar a
+        <select value={region} disabled={disabled} onChange={event => setRegion(event.target.value as CropRegion)}>
+          {Object.entries(regions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>}
+    </div>
     <div className="experiment-actions">
-      <button type="button" className="refresh-button primary-button" disabled={loading || busy || active}
+      <button type="button" className="refresh-button primary-button" disabled={disabled}
         onClick={() => void generate()}>
         {busy ? 'Preparando…' : active ? 'Gerando demonstração…' : run?.demonstration_available ? 'Gerar novamente' : 'Gerar demonstração em MP4'}
       </button>
@@ -85,7 +111,8 @@ export default function Demonstration({ sessionId }: { sessionId: string }) {
     {run?.status === 'failed' && <p role="alert" className="experiment-error">Não foi possível gerar o MP4. {run.error} Você pode tentar novamente.</p>}
     {run?.demonstration_available && <>
       <video className="demonstration-video" key={run.id} controls preload="metadata" src={`/api/runs/${run.id}/demonstration`} />
-      <p>Estímulo com olhar estimado, câmera, recortes e pipeline. A precisão da estimativa aparece no vídeo.</p>
+      <p>Método usado na estimativa {methods[rendered?.method ?? 'bilinear']}
+        {rendered && rendered.method !== 'bilinear' ? ` · ${regions[rendered.region]}` : ''}.</p>
     </>}
   </section>;
 }
