@@ -161,8 +161,11 @@ def run_queued(run_id):
     processing.execute(row)
 
 
-@pytest.mark.parametrize('crop_settings', [None, {'method': 'espcn', 'region': 'all'}])
-def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_path, monkeypatch, crop_settings):
+@pytest.mark.parametrize(('crop_settings', 'frame_method'), [
+    (None, None), ({'method': 'espcn', 'region': 'all'}, None),
+    ({'method': 'bilinear', 'region': 'eyes'}, 'lanczos'), ({'method': 'bilinear', 'region': 'eyes'}, 'fsrcnn'),
+])
+def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_path, monkeypatch, crop_settings, frame_method):
     from types import SimpleNamespace
     demo_setup(tmp_path, monkeypatch)
     calls = []
@@ -170,7 +173,9 @@ def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_pat
         calls.append(command)
         if 'process' in command:
             config = Path(command[command.index('--config') + 1])
-            assert json.loads(config.read_text()).get('super_resolution') == crop_settings
+            processing_config = json.loads(config.read_text())
+            assert processing_config.get('super_resolution') == crop_settings
+            assert processing_config.get('frame_upscale', 'original') == (frame_method or 'original')
             results = Path(command[command.index('--output') + 1])
             results.mkdir()
             (results / 'summary.json').write_text('{}')
@@ -182,7 +187,11 @@ def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_pat
     monkeypatch.setattr(processing.subprocess, 'run', processor)
     endpoint = '/api/sessions/session/demonstration'
     assert client.post(endpoint, json={'method': 'unknown'}).status_code == 422
-    first = client.post(endpoint, json=crop_settings) if crop_settings else client.post(endpoint)
+    assert client.post(endpoint, json={'frame_upscale': 'unknown'}).status_code == 422
+    settings = dict(crop_settings or {})
+    if frame_method:
+        settings['frame_upscale'] = frame_method
+    first = client.post(endpoint, json=settings) if settings else client.post(endpoint)
     assert first.status_code == 202
     run = first.json()
     assert run['kind'] == 'demonstration' and not run['demonstration_available']

@@ -98,6 +98,9 @@ class Criteria(Strict):
     max_invalid_fraction: float = Field(ge=0, le=1)
 
 
+FrameUpscale = Literal["original", "lanczos", "fsrcnn"]
+
+
 class SuperResolution(Strict):
     method: Literal["bilinear", "bicubic", "fsrcnn", "espcn"] = "bilinear"
     region: Literal["eyes", "face", "all"] = "eyes"
@@ -114,6 +117,7 @@ class ProcessingConfig(Strict):
     criteria: Criteria | None = None
     export_features: bool = False
     preview_frames: int = Field(default=3, ge=0, le=20)
+    frame_upscale: FrameUpscale = "original"
     super_resolution: SuperResolution = Field(default_factory=SuperResolution)
 
     @model_validator(mode="after")

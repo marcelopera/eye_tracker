@@ -72,6 +72,14 @@ A validação registra média, mediana e P95 do erro em pixels entre os quadros 
 
 O detector é Face Landmarker float16 v1, com SHA-256 fixado. Rejeita ausência de rosto e múltiplos rostos. Usa quadrado dos 468 landmarks faciais com fator 1,1 para rosto e fator 1,8 ao redor dos landmarks de cada olho; o lado é anatômico após desfazer o espelhamento. Recortes que alcançam as bordas repetem o pixel de borda. O tamanho de entrada do iTracker é 224×224, com interpolação bilinear por padrão. O pipeline subtrai a média oficial em BGR 0–255 e gera NCHW float32. O grid segue o arredondamento MATLAB e achatamento por linhas da [referência oficial](https://github.com/CSAILVision/GazeCapture/blob/e4af90da3c4c9068fbce433fa648d1f9bc7a394b/code/faceGridFromFaceRect.m).
 
+### Ampliação do quadro selfie
+
+No painel da demonstração, selecione **Quadro selfie antes da detecção** e escolha **Original**, **Lanczos 2×** ou **FSRCNN 2×**. Para `itracker.py process` e `POST /api/sessions/{id}/runs`, use `"frame_upscale": "original"`, `"lanczos"` ou `"fsrcnn"` na configuração. O preparo da análise medida também aceita esse campo em `settings`.
+
+A ampliação opera sobre o quadro orientado antes do MediaPipe. Ambos os métodos dobram a largura e a altura. O iTracker recebe recortes desse quadro, e as caixas exportadas e exibidas no MP4 são mapeadas para o quadro original. O relatório registra o método, a escala e o hash do peso, quando aplicável.
+
+Para comparar o efeito da ampliação, processe a mesma coleta com os três métodos e mantenha **Bilinear** no seletor dos recortes. Compare o erro médio por alvo, a cobertura da validação e o tempo de processamento em `summary.json`.
+
 ### Super-resolução dos recortes
 
 Na demonstração web, escolha o método para os recortes e a região antes de gerar o MP4. Para `itracker.py process` ou `POST /api/sessions/{id}/runs`, adicione `super_resolution` ao objeto de configuração. O mesmo campo é aceito em `settings` ao preparar uma análise medida.

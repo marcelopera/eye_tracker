@@ -5,8 +5,9 @@ import cv2
 import numpy as np
 from scipy.io import loadmat
 
-from config import SuperResolution
+from config import FrameUpscale, SuperResolution
 from model_assets import LANDMARKER_SHA256, SUPER_RESOLUTION_MODELS, SUPER_RESOLUTION_SCALE, digest, verify
+from video import MAX_FRAME_PIXELS
 
 CROP_SIDE = 224
 FACE_LANDMARK_COUNT = 468
@@ -48,17 +49,53 @@ def face_grid(box, width, height):
     return grid.reshape(1, 625)
 
 
+def load_super_resolution(directory, method):
+    weights = SUPER_RESOLUTION_MODELS[method]
+    verify(directory, (weights,))
+    network = cv2.dnn_superres.DnnSuperResImpl_create()
+    network.readModel(str(directory / weights))
+    network.setModel(method, SUPER_RESOLUTION_SCALE)
+    return network
+
+
+class FrameUpscaler:
+    def __init__(self, directory, method: FrameUpscale):
+        self.method = method
+        self.scale = 1 if method == "original" else SUPER_RESOLUTION_SCALE
+        self.model = SUPER_RESOLUTION_MODELS.get(method)
+        self.network = load_super_resolution(directory, method) if self.model else None
+
+    def upscale(self, image):
+        if self.scale == 1:
+            return image
+        height, width = image.shape[:2]
+        size = (width * self.scale, height * self.scale)
+        if size[0] * size[1] > MAX_FRAME_PIXELS:
+            raise ValueError("A ampliação 2× do quadro da câmera excede o limite de 16 megapixels.")
+        if self.network is not None:
+            return self.network.upsample(image)
+        return cv2.resize(image, size, interpolation=cv2.INTER_LANCZOS4)
+
+    def original_boxes(self, boxes):
+        """Report boxes in the coordinates of the source video used by the renderer."""
+        scale = self.scale
+        if scale == 1:
+            return boxes
+        original = {}
+        for name, (x, y, width, height) in boxes.items():
+            left, top = x // scale, y // scale
+            right = (x + width + scale - 1) // scale
+            bottom = (y + height + scale - 1) // scale
+            original[name] = [left, top, max(2, right - left), max(2, bottom - top)]
+        return original
+
+
 class CropResizer:
     def __init__(self, directory, settings: SuperResolution):
         self.regions = {"eyes": ("left", "right"), "face": ("face",), "all": ("face", "left", "right")}[settings.region]
         self.interpolation = cv2.INTER_CUBIC if settings.method == "bicubic" else cv2.INTER_LINEAR
-        self.network = None
-        weights = SUPER_RESOLUTION_MODELS.get(settings.method)
-        if weights:
-            verify(directory, (weights,))
-            self.network = cv2.dnn_superres.DnnSuperResImpl_create()
-            self.network.readModel(str(directory / weights))
-            self.network.setModel(settings.method, SUPER_RESOLUTION_SCALE)
+        self.network = (load_super_resolution(directory, settings.method)
+                        if settings.method in SUPER_RESOLUTION_MODELS else None)
 
     def resize(self, name, image):
         interpolation = cv2.INTER_LINEAR

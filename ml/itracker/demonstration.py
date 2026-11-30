@@ -14,7 +14,7 @@ import numpy as np
 
 from analysis import MAX_INTERPOLATION_GAP_MS
 from preprocess import crop
-from video import camera_frames
+from video import MAX_FRAME_PIXELS, camera_frames
 
 WIDTH, HEIGHT = 1440, 896
 FOREGROUND, MUTED, ACCENT = (236, 232, 224), (168, 157, 142), (168, 225, 88)
@@ -191,10 +191,12 @@ def draw_frame(stimulus, sample, camera, report, time_ms):
     rotation = report['config']['capture']['rotation_degrees']
     method = report['config'].get('super_resolution', {}).get('method', 'bilinear')
     method_label = {'bilinear': 'bilinear', 'bicubic': 'bicubica', 'fsrcnn': 'FSRCNN 2x', 'espcn': 'ESPCN 2x'}[method]
+    frame_method = report['config'].get('frame_upscale', 'original')
+    frame_label = {'original': 'original', 'lanczos': 'Lanczos 2x', 'fsrcnn': 'FSRCNN 2x'}[frame_method]
     steps = [
         ('01  Captura Android', 'Video frontal + eventos + timestamps'),
         ('02  Orientacao e sincronizacao', f'Rotacao {rotation} graus; PTS -> tempo do estimulo'),
-        ('03  MediaPipe', 'Rosto, olhos e grid facial 25 x 25'),
+        ('03  MediaPipe', f'Quadro {frame_label} | rosto, olhos e grid facial'),
         ('04  iTracker congelado', f'Recortes: {method_label} | Previsao bruta + 128 features'),
         ('05  Calibracao da sessao', 'Dois SVRs -> pixels da tela -> estimulo'),
         ('06  Visualizacao', 'Mediana + interpolacao de lacunas curtas'),
@@ -260,7 +262,7 @@ def render_demonstration(camera, stimulus, results, output, *, progress_path=Non
             stream.codec_context.max_b_frames = 0
             first_pts = None
             for frame in source.decode(original):
-                if count >= 100000 or frame.width * frame.height > 16777216:
+                if count >= 100000 or frame.width * frame.height > MAX_FRAME_PIXELS:
                     raise ValueError('Estímulo excede o limite de quadros ou resolução.')
                 if frame.pts is None or frame.time_base is None:
                     raise ValueError('Quadro do estímulo sem timestamp.')

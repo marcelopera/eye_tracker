@@ -6,6 +6,9 @@ import av
 import cv2
 
 
+MAX_FRAME_PIXELS = 16_777_216
+
+
 def camera_frames(path: Path, rotation: int = 0, mirrored: bool = False):
     """Yield upright, unmirrored BGR images and their original presentation times.
 
@@ -20,7 +23,7 @@ def camera_frames(path: Path, rotation: int = 0, mirrored: bool = False):
         stream = container.streams.video[0]
         count = 0
         for frame in container.decode(stream):
-            if frame.width * frame.height > 16777216:
+            if frame.width * frame.height > MAX_FRAME_PIXELS:
                 raise ValueError("Quadro excede o limite de 16 megapixels")
             image = frame.to_ndarray(format="bgr24")
             if mirrored:

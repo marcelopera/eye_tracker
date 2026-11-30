@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const methods = { bilinear: 'Bilinear', bicubic: 'Bicúbica', fsrcnn: 'FSRCNN 2×', espcn: 'ESPCN 2×' };
+const frameMethods = { original: 'Original', lanczos: 'Lanczos 2×', fsrcnn: 'FSRCNN 2×' };
 const regions = { eyes: 'Olhos', face: 'Rosto', all: 'Olhos e rosto' };
+type FrameMethod = keyof typeof frameMethods;
 type CropMethod = keyof typeof methods;
 type CropRegion = keyof typeof regions;
 
@@ -12,7 +14,7 @@ type Run = {
   error: string | null;
   demonstration_available: boolean;
   progress: { frames_processed: number; stage: string } | null;
-  config: { super_resolution?: { method: CropMethod; region: CropRegion } };
+  config: { frame_upscale?: FrameMethod; super_resolution?: { method: CropMethod; region: CropRegion } };
 };
 type DemonstrationStatus = { latest: Run | null; available: Run | null };
 const stages: Record<string, string> = {
@@ -32,6 +34,7 @@ export default function Demonstration({ sessionId }: { sessionId: string }) {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [frameMethod, setFrameMethod] = useState<FrameMethod>('original');
   const [method, setMethod] = useState<CropMethod>('bilinear');
   const [region, setRegion] = useState<CropRegion>('eyes');
   const sequence = useRef(0);
@@ -76,7 +79,7 @@ export default function Demonstration({ sessionId }: { sessionId: string }) {
       const value = await request<Run>(`/api/sessions/${sessionId}/demonstration`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method, region }),
+        body: JSON.stringify({ frame_upscale: frameMethod, method, region }),
       });
       setRun(value);
     } catch (e) {
@@ -88,6 +91,11 @@ export default function Demonstration({ sessionId }: { sessionId: string }) {
 
   return <section className="demonstration" aria-label="Demonstração em MP4">
     <div className="crop-settings">
+      <label>Quadro selfie antes da detecção
+        <select value={frameMethod} disabled={disabled} onChange={event => setFrameMethod(event.target.value as FrameMethod)}>
+          {Object.entries(frameMethods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
       <label>Método para os recortes
         <select value={method} disabled={disabled} onChange={event => setMethod(event.target.value as CropMethod)}>
           {Object.entries(methods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -114,7 +122,7 @@ export default function Demonstration({ sessionId }: { sessionId: string }) {
     {run?.status === 'failed' && <p role="alert" className="experiment-error">Não foi possível gerar o MP4. {run.error} Você pode tentar novamente.</p>}
     {available && <>
       <video className="demonstration-video" key={available.id} controls preload="metadata" src={`/api/runs/${available.id}/demonstration`} />
-      <p>Método usado na estimativa {methods[rendered?.method ?? 'bilinear']}
+      <p>Quadro selfie {frameMethods[available.config.frame_upscale ?? 'original']} · Recortes {methods[rendered?.method ?? 'bilinear']}
         {rendered && rendered.method !== 'bilinear' ? ` · ${regions[rendered.region]}` : ''}.</p>
     </>}
   </section>;

@@ -62,6 +62,7 @@ class PreparationInput(BaseModel):
 
 class DemonstrationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    frame_upscale: Literal["original", "lanczos", "fsrcnn"] = "original"
     method: Literal["bilinear", "bicubic", "fsrcnn", "espcn"] = "bilinear"
     region: Literal["eyes", "face", "all"] = "eyes"
 
@@ -146,7 +147,8 @@ def start_demonstration(session_id: str, data: DemonstrationInput | None = None)
                             "Faça uma nova coleta completa com o aplicativo atualizado.")
     config = prepared["config"]
     if data is not None:
-        config = {**config, "super_resolution": data.model_dump()}
+        config = {**config, "frame_upscale": data.frame_upscale,
+                  "super_resolution": data.model_dump(exclude={"frame_upscale"})}
     return enqueue_run(session_id, config, kind="demonstration")
 
 

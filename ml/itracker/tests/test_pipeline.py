@@ -108,3 +108,62 @@ def test_complete_controlled_pipeline_with_calibration_validation_and_stimulus(t
     assert rows[4]['stimulus_time_ms'] is None and rows[7]['stimulus_time_ms'] is None
     assert rows[5]['stimulus_px'] == [60., -30.] and rows[5]['outside_stimulus']
     assert rows[5]['calibrated_stimulus_px'] is not None
+
+
+
+@pytest.mark.parametrize("method", ["original", "lanczos", "fsrcnn"])
+def test_whole_frame_upscale_precedes_detection_and_exports_original_coordinates(tmp_path, monkeypatch, method):
+    from types import SimpleNamespace
+    import preprocess
+
+    loaded = []
+    received = []
+    if method == "fsrcnn":
+        def load(directory, selected):
+            loaded.append((directory, selected))
+            return SimpleNamespace(upsample=lambda image: np.repeat(np.repeat(image, 2, 0), 2, 1))
+        monkeypatch.setattr(preprocess, "load_super_resolution", load)
+
+    class RecordingDetector(Detector):
+        def prepare(self, image):
+            received.append(image)
+            inputs, _, crops = super().prepare(image)
+            return inputs, {"face": [-1, 3, 19, 19]}, crops
+
+    video, events, settings = [tmp_path / name for name in ("camera.mkv", "session.json", "settings.json")]
+    make_video(video)
+    from video import camera_frames
+    frames = camera_frames(video)
+    try:
+        full_frame = next(frames)[0]
+    finally:
+        frames.close()
+    events.write_text(json.dumps({"estado": "concluida", "eventos": []}))
+    settings.write_text(json.dumps({"schema_version": 1, "capture": {"rotation_degrees": 0, "mirrored": False},
+                                    "frame_upscale": method}))
+    output = tmp_path / "results"
+    report = process_session(video, events, tmp_path, settings, output, preprocessor_factory=RecordingDetector,
+                             model_factory=Model)
+
+    height, width = full_frame.shape[:2]
+    if method == "original":
+        expected = full_frame
+    elif method == "lanczos":
+        expected = cv2.resize(full_frame, (width * 2, height * 2), interpolation=cv2.INTER_LANCZOS4)
+    else:
+        expected = np.repeat(np.repeat(full_frame, 2, 0), 2, 1)
+    np.testing.assert_array_equal(received[0], expected)
+    weights = ASSETS["FSRCNN_x2.pb"][1] if method == "fsrcnn" else None
+    assert report["model_sha256"].get("FSRCNN_x2.pb") == weights
+    assert loaded == ([(tmp_path, "fsrcnn")] if method == "fsrcnn" else [])
+    assert report["preprocessing"]["frame_upscale"]["scale"] == (1 if method == "original" else 2)
+    assert report["config"]["super_resolution"]["method"] == "bilinear"
+    first = json.loads((output / "samples.jsonl").read_text().splitlines()[0])
+    assert first["boxes"]["face"] == ([-1, 3, 19, 19] if method == "original" else [-1, 1, 10, 10])
+
+
+def test_whole_frame_upscale_checks_the_output_size_before_resize(tmp_path, monkeypatch):
+    import preprocess
+    monkeypatch.setattr(preprocess, "MAX_FRAME_PIXELS", 100)
+    with pytest.raises(ValueError, match="16 megapixels"):
+        preprocess.FrameUpscaler(tmp_path, "lanczos").upscale(np.zeros((6, 5, 3), dtype=np.uint8))
