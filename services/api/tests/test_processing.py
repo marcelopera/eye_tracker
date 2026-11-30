@@ -120,10 +120,10 @@ def test_collection_preparation_uses_verified_original_and_private_settings(tmp_
 
 def test_preparation_validation_failure_and_media_interval_are_explicit(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    seed(tmp_path, monkeypatch)
+    data = seed(tmp_path, monkeypatch)
     monkeypatch.setattr(processing.subprocess,'run',lambda *a,**kw: SimpleNamespace(returncode=1,stderr='Medidas inválidas'))
     assert client.post('/api/sessions/session/analysis-config',json={'settings':{}}).status_code == 422
-    first = client.post('/api/sessions/session/runs', json={'config':{'schema_version':1,'capture':{}}}).json()
+    first = client.post('/api/sessions/session/runs', json=data).json()
     result = tmp_path / 'runs' / first['id'] / 'results'
     result.mkdir(parents=True)
     (result/'summary.json').write_text(json.dumps({'config':{'synchronization':{'presented_frames':[
@@ -139,6 +139,9 @@ def test_preparation_validation_failure_and_media_interval_are_explicit(tmp_path
 def demo_setup(tmp_path, monkeypatch):
     data = seed(tmp_path, monkeypatch)
     config = {**data['config'], 'demonstration': True, 'geometry': {
+        'screen_width_px': 32, 'screen_height_px': 24, 'screen_width_mm': 100, 'screen_height_mm': 75,
+        'camera_x_mm': 50, 'camera_y_mm': 1, 'model_axes': [[1, 0], [0, -1]],
+        'measurement_evidence': 'test', 'axes_evidence': 'test', 'stimulus_rect': [0, 0, 32, 24],
         'stimulus_width_px': 32, 'stimulus_height_px': 24, 'stimulus_coordinate_space': 'display'}}
     stimulus = tmp_path / 'videos/stimulus.mp4'
     stimulus.parent.mkdir()
@@ -158,8 +161,11 @@ def run_queued(run_id):
     processing.execute(row)
 
 
-@pytest.mark.parametrize('crop_settings', [None, {'method': 'espcn', 'region': 'all'}])
-def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_path, monkeypatch, crop_settings):
+@pytest.mark.parametrize(('crop_settings', 'frame_method'), [
+    (None, None), ({'method': 'espcn', 'region': 'all'}, None),
+    ({'method': 'bilinear', 'region': 'eyes'}, 'lanczos'), ({'method': 'bilinear', 'region': 'eyes'}, 'fsrcnn'),
+])
+def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_path, monkeypatch, crop_settings, frame_method):
     from types import SimpleNamespace
     demo_setup(tmp_path, monkeypatch)
     calls = []
@@ -167,7 +173,9 @@ def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_pat
         calls.append(command)
         if 'process' in command:
             config = Path(command[command.index('--config') + 1])
-            assert json.loads(config.read_text()).get('super_resolution') == crop_settings
+            processing_config = json.loads(config.read_text())
+            assert processing_config.get('super_resolution') == crop_settings
+            assert processing_config.get('frame_upscale', 'original') == (frame_method or 'original')
             results = Path(command[command.index('--output') + 1])
             results.mkdir()
             (results / 'summary.json').write_text('{}')
@@ -179,7 +187,11 @@ def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_pat
     monkeypatch.setattr(processing.subprocess, 'run', processor)
     endpoint = '/api/sessions/session/demonstration'
     assert client.post(endpoint, json={'method': 'unknown'}).status_code == 422
-    first = client.post(endpoint, json=crop_settings) if crop_settings else client.post(endpoint)
+    assert client.post(endpoint, json={'frame_upscale': 'unknown'}).status_code == 422
+    settings = dict(crop_settings or {})
+    if frame_method:
+        settings['frame_upscale'] = frame_method
+    first = client.post(endpoint, json=settings) if settings else client.post(endpoint)
     assert first.status_code == 202
     run = first.json()
     assert run['kind'] == 'demonstration' and not run['demonstration_available']
@@ -197,6 +209,14 @@ def test_demo_job_generates_downloadable_mp4_and_supports_range_requests(tmp_pat
     partial = client.get(url + '/demonstration', headers={'Range': 'bytes=0-3'})
     assert partial.status_code == 206 and partial.content == b'comp'
     assert client.get('/api/sessions/session/runs').json()[0]['demonstration_available']
+    assert client.get(endpoint).json()['available']['id'] == run['id']
+    retry = client.post(endpoint).json()
+    assert client.get(endpoint).json()['latest']['id'] == retry['id']
+    with connect() as db:
+        db.execute("UPDATE processing_runs SET status='failed' WHERE id=?", (retry['id'],))
+    status = client.get(endpoint).json()
+    assert status['latest']['status'] == 'failed'
+    assert status['available']['id'] == run['id']
 
 
 def test_demo_preparation_failures_and_render_failure_can_be_retried(tmp_path, monkeypatch):
@@ -255,3 +275,20 @@ def test_existing_processing_runs_migrate_as_analysis_without_losing_history(tmp
         assert db.execute('PRAGMA user_version').fetchone()[0] == 3
     with connect() as db:
         assert db.execute('SELECT count(*) FROM processing_runs').fetchone()[0] == 1
+
+
+def test_rejects_invalid_config_and_releases_queue_after_unexpected_error(tmp_path, monkeypatch):
+    data = seed(tmp_path, monkeypatch)
+    endpoint = '/api/sessions/session/runs'
+    invalid = {'config': {**data['config'], 'capture': {'rotation_degrees': 17, 'mirrored': False}}}
+    assert client.post(endpoint, json=invalid).status_code == 422
+    assert client.get(endpoint).json() == []
+
+    attempt = client.post(endpoint, json=data).json()
+    def fail(*args, **kwargs):
+        raise RuntimeError("unexpected test failure")
+    monkeypatch.setattr(processing.subprocess, 'run', fail)
+    run_queued(attempt['id'])
+    result = client.get('/api/runs/' + attempt['id']).json()
+    assert result['status'] == 'failed'
+    assert client.post(endpoint, json=data).status_code == 202

@@ -19,8 +19,7 @@ class Detector:
         self.count += 1
         if self.count == 2:
             raise DetectionFailure("no_face")
-        iris = {"left": {"mediapipe": {"center_px": [10, 10], "radius_px": 5}, "refined": None}, "right": None}
-        return {}, {"face": [0, 0, 32, 24]}, {name: np.zeros((224, 224, 3), np.uint8) for name in ("face", "left", "right")}, iris
+        return {}, {"face": [0, 0, 32, 24]}, {name: np.zeros((224, 224, 3), np.uint8) for name in ("face", "left", "right")}
 
 
 class Model:
@@ -55,14 +54,12 @@ def test_video_to_export_preserves_failed_frames_and_missing_measurements(tmp_pa
     assert report["collection_status"] == "interrompida"
     assert report["synchronization"]["status"] == "unavailable"
     assert report["failure_counts"] == {"no_face": 1}
-    assert report['iris_detection'] == {'left': {'refined': 0, 'mediapipe_only': 2, 'unavailable': 1},
-                                        'right': {'refined': 0, 'mediapipe_only': 0, 'unavailable': 3}}
+    assert 'iris_detection' not in report
     rows = [json.loads(line) for line in (output / "samples.jsonl").read_text().splitlines()]
     assert [r["frame_index"] for r in rows] == [0, 1, 2]
     assert all(r["stimulus_time_ms"] is None and r["stimulus_px"] is None for r in rows)
     assert rows[1]["prediction_cm"] is None and "features" not in rows[0]
-    assert rows[1]['iris'] is None
-    assert rows[0]['iris']['left']['mediapipe']['center_px'] == [10, 10]
+    assert all('iris' not in row for row in rows)
     assert rows[0]["prediction_cm"] == [1., -2.]
     assert len((output / "samples.csv").read_text().splitlines()) == 4
     assert cv2.imread(str(output / report["previews"][0]["file"])).shape == (224, 672, 3)
@@ -82,7 +79,7 @@ def test_complete_controlled_pipeline_with_calibration_validation_and_stimulus(t
         for packet in stream.encode(): output.mux(packet)
     class AllFaces(Detector):
         def prepare(self, image):
-            return {}, {}, {n: np.zeros((224,224,3), np.uint8) for n in ('face','left','right')}, {}
+            return {}, {}, {n: np.zeros((224,224,3), np.uint8) for n in ('face','left','right')}
     origin = 10**12
     geometry = {"screen_width_px": 1000, "screen_height_px": 2000, "screen_width_mm": 100,
                 "screen_height_mm": 200, "camera_x_mm": 50, "camera_y_mm": 0,
@@ -111,3 +108,62 @@ def test_complete_controlled_pipeline_with_calibration_validation_and_stimulus(t
     assert rows[4]['stimulus_time_ms'] is None and rows[7]['stimulus_time_ms'] is None
     assert rows[5]['stimulus_px'] == [60., -30.] and rows[5]['outside_stimulus']
     assert rows[5]['calibrated_stimulus_px'] is not None
+
+
+
+@pytest.mark.parametrize("method", ["original", "lanczos", "fsrcnn"])
+def test_whole_frame_upscale_precedes_detection_and_exports_original_coordinates(tmp_path, monkeypatch, method):
+    from types import SimpleNamespace
+    import preprocess
+
+    loaded = []
+    received = []
+    if method == "fsrcnn":
+        def load(directory, selected):
+            loaded.append((directory, selected))
+            return SimpleNamespace(upsample=lambda image: np.repeat(np.repeat(image, 2, 0), 2, 1))
+        monkeypatch.setattr(preprocess, "load_super_resolution", load)
+
+    class RecordingDetector(Detector):
+        def prepare(self, image):
+            received.append(image)
+            inputs, _, crops = super().prepare(image)
+            return inputs, {"face": [-1, 3, 19, 19]}, crops
+
+    video, events, settings = [tmp_path / name for name in ("camera.mkv", "session.json", "settings.json")]
+    make_video(video)
+    from video import camera_frames
+    frames = camera_frames(video)
+    try:
+        full_frame = next(frames)[0]
+    finally:
+        frames.close()
+    events.write_text(json.dumps({"estado": "concluida", "eventos": []}))
+    settings.write_text(json.dumps({"schema_version": 1, "capture": {"rotation_degrees": 0, "mirrored": False},
+                                    "frame_upscale": method}))
+    output = tmp_path / "results"
+    report = process_session(video, events, tmp_path, settings, output, preprocessor_factory=RecordingDetector,
+                             model_factory=Model)
+
+    height, width = full_frame.shape[:2]
+    if method == "original":
+        expected = full_frame
+    elif method == "lanczos":
+        expected = cv2.resize(full_frame, (width * 2, height * 2), interpolation=cv2.INTER_LANCZOS4)
+    else:
+        expected = np.repeat(np.repeat(full_frame, 2, 0), 2, 1)
+    np.testing.assert_array_equal(received[0], expected)
+    weights = ASSETS["FSRCNN_x2.pb"][1] if method == "fsrcnn" else None
+    assert report["model_sha256"].get("FSRCNN_x2.pb") == weights
+    assert loaded == ([(tmp_path, "fsrcnn")] if method == "fsrcnn" else [])
+    assert report["preprocessing"]["frame_upscale"]["scale"] == (1 if method == "original" else 2)
+    assert report["config"]["super_resolution"]["method"] == "bilinear"
+    first = json.loads((output / "samples.jsonl").read_text().splitlines()[0])
+    assert first["boxes"]["face"] == ([-1, 3, 19, 19] if method == "original" else [-1, 1, 10, 10])
+
+
+def test_whole_frame_upscale_checks_the_output_size_before_resize(tmp_path, monkeypatch):
+    import preprocess
+    monkeypatch.setattr(preprocess, "MAX_FRAME_PIXELS", 100)
+    with pytest.raises(ValueError, match="16 megapixels"):
+        preprocess.FrameUpscaler(tmp_path, "lanczos").upscale(np.zeros((6, 5, 3), dtype=np.uint8))

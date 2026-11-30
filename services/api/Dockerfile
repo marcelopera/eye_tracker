@@ -18,6 +18,7 @@ FROM base AS test
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY services/api/app ./app
 COPY services/api/tests ./tests
+COPY ml/itracker/config.py /opt/pipeline/config.py
 RUN uv sync --frozen --group dev --no-install-project
 RUN uv run --frozen --group dev python -m pytest
 

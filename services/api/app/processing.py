@@ -1,8 +1,10 @@
 """A single persistent local queue, executed in an isolated CPU subprocess."""
 from contextlib import asynccontextmanager
 from functools import lru_cache
+from importlib.util import module_from_spec, spec_from_file_location
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -13,7 +15,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.experiments import connect
 
@@ -36,6 +38,14 @@ def runtime():
     return directory, python
 
 
+@lru_cache(maxsize=4)
+def processing_config_schema(path):
+    spec = spec_from_file_location("eye_tracker_processing_config", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.ProcessingConfig
+
+
 def enabled():
     directory, python = runtime()
     return (directory / "pipeline.py").is_file() and python.is_file()
@@ -52,6 +62,7 @@ class PreparationInput(BaseModel):
 
 class DemonstrationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    frame_upscale: Literal["original", "lanczos", "fsrcnn"] = "original"
     method: Literal["bilinear", "bicubic", "fsrcnn", "espcn"] = "bilinear"
     region: Literal["eyes", "face", "all"] = "eyes"
 
@@ -136,8 +147,30 @@ def start_demonstration(session_id: str, data: DemonstrationInput | None = None)
                             "Faça uma nova coleta completa com o aplicativo atualizado.")
     config = prepared["config"]
     if data is not None:
-        config = {**config, "super_resolution": data.model_dump()}
+        config = {**config, "frame_upscale": data.frame_upscale,
+                  "super_resolution": data.model_dump(exclude={"frame_upscale"})}
     return enqueue_run(session_id, config, kind="demonstration")
+
+
+@router.get("/sessions/{session_id}/demonstration")
+def latest_demonstration(session_id: str) -> dict[str, RunView | None]:
+    with connect() as db:
+        if not db.execute("SELECT id FROM sessions WHERE id = ?", (session_id,)).fetchone():
+            raise HTTPException(404, "Sessão não encontrada.")
+        latest = db.execute("""SELECT * FROM processing_runs
+            WHERE session_id=? AND kind='demonstration' ORDER BY rowid DESC LIMIT 1""", (session_id,)).fetchone()
+        if latest is None:
+            return {"latest": None, "available": None}
+        latest = view(latest)
+        if latest["demonstration_available"]:
+            return {"latest": latest, "available": latest}
+        completed = db.execute("""SELECT * FROM processing_runs
+            WHERE session_id=? AND kind='demonstration' AND status='completed' ORDER BY rowid DESC""", (session_id,))
+        for row in completed:
+            previous = view(row)
+            if previous["demonstration_available"]:
+                return {"latest": latest, "available": previous}
+        return {"latest": latest, "available": None}
 
 
 def enqueue_run(session_id, config, *, kind="analysis"):
@@ -149,8 +182,16 @@ def enqueue_run(session_id, config, *, kind="analysis"):
         raise HTTPException(422, "Configuração contém números não finitos.")
     if len(encoded) > 2_000_000:
         raise HTTPException(413, "Configuração excede 2 MB.")
-    if config.get("schema_version") != 1 or not isinstance(config.get("capture"), dict):
-        raise HTTPException(422, "Informe schema_version 1 e capture com rotação e espelhamento.")
+    directory, _ = runtime()
+    try:
+        processing_config_schema((directory / "config.py").resolve()).model_validate_json(encoded)
+    except ValidationError as failure:
+        error = failure.errors(include_url=False, include_context=False, include_input=False)[0]
+        field = ".".join(map(str, error["loc"]))
+        raise HTTPException(422, f"Configuração inválida: {field + ': ' if field else ''}{error['msg']}")
+    except (ImportError, OSError):
+        logging.exception("Não foi possível carregar o esquema de processamento")
+        raise HTTPException(503, "Esquema de processamento indisponível.")
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         session = db.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
@@ -226,7 +267,7 @@ def overlay_samples(path):
             if stamp is not None and (stamp not in index or (not index[stamp]["valid"] and row["valid"])):
                 row.pop("features", None)
                 row.pop("boxes", None)
-                row.pop("iris", None)
+                row.pop("iris", None)  # Older runs may still contain this field.
                 index[stamp] = row
     return index
 
@@ -265,9 +306,9 @@ def preview(run_id: str, frame_index: int):
 def execute(row):
     """Original hashes are checked again before any result is generated."""
     import hashlib
-    directory, python = runtime()
-    run_root = root() / "runs" / row["id"]
     try:
+        directory, python = runtime()
+        run_root = root() / "runs" / row["id"]
         run_root.mkdir(parents=True, exist_ok=True)
         with connect() as db:
             session = db.execute("SELECT * FROM sessions WHERE id = ?", (row["session_id"],)).fetchone()
@@ -334,6 +375,9 @@ def execute(row):
         status, error = "completed", None
     except (OSError, ValueError, subprocess.TimeoutExpired) as failure:
         status, error = "failed", str(failure)[-4000:]
+    except Exception:
+        logging.exception("Falha inesperada na execução %s", row["id"])
+        status, error = "failed", "Falha interna no processamento. Tente novamente."
     with connect() as db:
         db.execute("UPDATE processing_runs SET status=?,error=?,finished_at=? WHERE id=?", (status, error, now(), row["id"]))
 
@@ -352,7 +396,6 @@ def work():
             else:
                 _stop.wait(1)
         except Exception:
-            import logging
             logging.exception("Falha no worker de processamento")
             _stop.wait(2)
 
